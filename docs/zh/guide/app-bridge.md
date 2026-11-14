@@ -230,3 +230,59 @@ export default function BridgePage() {
 | `MFU-017` | 会话参数与 AppContext 不一致（受控 sessionKey 与全局会话矛盾、非法值、页面级单会话冲突） | 统一同页受控会话；非法值改为合法字符串/null/省略 |
 | `MFU-013` | 远程声明 onSession 但宿主缺 sessionKey | 宿主登录流程 provide 非敏感登录代次 ID（禁止用 token） |
 | `MFU-010` | 选中的单例版本不满足某消费方要求 | 对齐版本/准确配置 requiredVersion；必须拒绝则 strictVersion:true；多 React 大版本分 scope |
+
+## 第三方渲染器中的桥接：业务 props 不等于宿主上下文
+
+AMIS 等页面引擎可能自带 React renderer。即使主工程是 Vue，它内部的自定义 renderer 也有自己的组件生命周期。先确认实际 renderer 与框架实例，再选择宿主适配器：能够使用同一套受支持 React/ReactDOM 时用 `createReactBridgeApp`；已有 Vue 主工程、第三方 React 不匹配时，可以在 renderer 的空 DOM 容器里托管**已有的 Vue 桥接视图**。不要把另一份 React 的 hooks/组件直接交给第三方 renderer。
+
+这里有三个独立合同，不能只满足第一项就宣布接入完成：
+
+| 合同 | 作用 | 正确来源 |
+|---|---|---|
+| `appProps` | 交给子应用工厂的业务数据 | 提供方声明与自动同步的类型；SDK不猜 `data` 的业务含义 |
+| `getContext` | 在远程加载/初始化前提供最新 user/getToken/events 等能力 | 真实宿主的同步 getter，由宿主适配器接线 |
+| 会话与卸载 | 换号、退出、迟到挂载、关闭和失败恢复 | `createVueBridgeApp` / `createReactBridgeApp` 对应的宿主生命周期 |
+
+直接 `loadRemote → contract.mount(el, appProps)` 是底层挂载协议，不会把 `appProps.data` 自动变成 `AppContext`。子应用自身可能从 props 取得凭据，而它嵌套的普通远程表单通过 `getAppContext()` 取凭据：于是外壳和时间线正常、内层业务请求却没有鉴权头。同源环境还可能因本地认证缓存碰巧可用而掩盖问题；开发宿主读取生产远程、缓存前缀不同时才暴露 401。这时先核对请求是否携带**宿主最新 getter 返回的凭据**，不能仅因入口 200 就判断插件加载成功后没有接线问题。
+
+### 复用已有 Vue 桥接视图，不复制底层状态机
+
+已有视图应像本页前面的 Vue 宿主示例一样，使用 `createVueBridgeApp`、提供方业务类型以及真实的 `session: getIdentity` / `getContext`。第三方 renderer 只负责把这个视图放进容器和卸载，不再手写一份 `loadRemote`、会话、`provideAppContext`、重试和代次管理。
+
+下面是托管一个**已存在并已正确接线**的 `RemoteDialog.vue` 的完整生命周期骨架。`appProps` 的形状仍由该视图的提供方声明决定；该视图接收 `appProps`，`ApprovalBridgeProps` 直接来自提供方的自动声明，不再新建合同文件或维护第二份业务 DTO。
+
+```ts
+import type { App } from 'vue'
+import type { ApprovalBridgeProps } from 'approval/bridge'
+
+export function attachDialog(
+  element: HTMLElement,
+  appProps: ApprovalBridgeProps,
+  onError: (error: unknown) => void,
+): () => void {
+  let disposed = false
+  let host: App | undefined
+  void Promise.all([import('vue'), import('./RemoteDialog.vue')])
+    .then(([{ createApp, h }, { default: Dialog }]) => {
+      if (disposed) return
+      host = createApp({ render: () => h(Dialog, { appProps }) })
+      host.mount(element)
+    })
+    .catch(error => { if (!disposed) onError(error) })
+  return () => {
+    disposed = true
+    host?.unmount()
+  }
+}
+```
+
+`approval/bridge` 与 `ApprovalBridgeProps` 表示真实提供方及其导出，`RemoteDialog.vue` 表示工程已有的宿主视图：使用实际文件、声明与导出，不照抄名称创建空模块。第三方 renderer 在其真实卸载回调调用返回的释放函数。Vue 接管的容器不要再渲染第三方框架的 children，加载提示放在兄弟节点。异步 import 尚未结束时关闭，`disposed` 阻止创建宿主；宿主已建立后关闭，Vue 卸载继续触发 SDK 内部取消、远程卸载和容器封锁规则。
+
+不要在关闭单个弹窗时调用 `clearAppContext()`：它清理的是页面级上下文和会话初始化状态，会影响别的活跃实例。也不要复制另一份 UI 注册清单；托管层不重新装配业务应用，远程的真实装配仍在原工厂中。
+
+### 这一类接线必须怎样验收
+
+- 提供方 dev 停止，由本地 dev 宿主读取正式远程；实际点击第三方 renderer 的按钮，不能只用测试代码直接 mount 替代入口。
+- 同时核对外壳、内层业务真值与请求鉴权头；记录凭据是否匹配最新 getter，证据只存摘要，不存 token。
+- 关闭再打开、加载中关闭、换号/退出、迟到成功与失败，确认无旧数据、旧通知或残留实例；按需要执行连续轮次。
+- 同源、跨源、DEV_PROD 分列。同源成功不能替代另外两种，Vue 容器建立也不能替代远程内容就绪。

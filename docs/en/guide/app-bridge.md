@@ -230,3 +230,59 @@ Session change table:
 | `MFU-017` | Session parameters inconsistent with AppContext (controlled sessionKey contradicts the global session, illegal values, page-level single-session conflict) | Unify controlled sessions on the page; change illegal values to a legal string/null/omitted |
 | `MFU-013` | Remote declares onSession but the host lacks sessionKey | The host login flow provides a non-sensitive login generation ID (never a token) |
 | `MFU-010` | The selected singleton version fails a consumer range | Align versions/requiredVersion; strictVersion:true rejects conflicts; use distinct scopes for different React majors |
+
+## Bridges inside third-party renderers: props are not host context
+
+Engines such as AMIS may ship their own React renderer even inside a Vue application. Identify the actual renderer and framework instance first. Use `createReactBridgeApp` when the renderer uses the same supported React/ReactDOM. In an existing Vue host with an incompatible third-party React, the renderer can instead host an **existing Vue bridge view** inside an empty DOM element. Do not pass hooks or components from another React copy into that renderer.
+
+Three separate contracts must hold:
+
+| Contract | Purpose | Source |
+|---|---|---|
+| `appProps` | Business data passed to the remote application factory | Provider declarations and synchronized types; the SDK does not infer the meaning of `data` |
+| `getContext` | Current user/getToken/events before remote loading and initialization | A synchronous getter wired by the host adapter |
+| Session and disposal | Identity changes, logout, late mounting, close, and recovery | The lifecycle of `createVueBridgeApp` / `createReactBridgeApp` |
+
+The low-level `loadRemote → contract.mount(el, appProps)` protocol does not automatically turn `appProps.data` into `AppContext`. The remote shell may obtain credentials from its props while a nested remote form reads `getAppContext()`, leaving that form's requests without an authorization header. Local authentication caches can mask this in same-origin deployments. A development host consuming production modules with different cache prefixes can then fail with 401. Check whether requests use the **latest host credential getter**, rather than concluding that a 200 entry response validates all integration wiring.
+
+### Reuse a Vue host view instead of duplicating the bridge state machine
+
+The existing view should use `createVueBridgeApp`, provider-owned business types, and real `session: getIdentity` / `getContext` wiring as shown above. The third-party renderer only hosts and disposes that view; it does not implement a second loader, session manager, context writer, retry loop, or generation tracker.
+
+This is a complete lifecycle skeleton for an **existing, correctly wired** `RemoteDialog.vue`. The view accepts `appProps`; `ApprovalBridgeProps` comes directly from provider-generated declarations. Do not create another contract file or duplicate the business DTO.
+
+```ts
+import type { App } from 'vue'
+import type { ApprovalBridgeProps } from 'approval/bridge'
+
+export function attachDialog(
+  element: HTMLElement,
+  appProps: ApprovalBridgeProps,
+  onError: (error: unknown) => void,
+): () => void {
+  let disposed = false
+  let host: App | undefined
+  void Promise.all([import('vue'), import('./RemoteDialog.vue')])
+    .then(([{ createApp, h }, { default: Dialog }]) => {
+      if (disposed) return
+      host = createApp({ render: () => h(Dialog, { appProps }) })
+      host.mount(element)
+    })
+    .catch(error => { if (!disposed) onError(error) })
+  return () => {
+    disposed = true
+    host?.unmount()
+  }
+}
+```
+
+`approval/bridge` and `ApprovalBridgeProps` stand for the real provider and its exported contract; `RemoteDialog.vue` is the existing host view. Use their real files and exports; do not create empty modules to satisfy these example imports. Call the returned disposer from the renderer's real teardown callback. Keep framework-owned children out of the Vue container and place loading indicators in a sibling. Closing during import prevents creating the host; closing afterward unmounts Vue and invokes the SDK's cancellation, remote disposal, and container-locking rules.
+
+Do not call `clearAppContext()` when closing an individual dialog: it clears page-wide context and session initialization state used by other active instances. The thin host does not duplicate UI registration or application assembly; those remain in the remote factory.
+
+### Required verification
+
+- Stop provider dev servers, consume formal production modules from a dev host, and click the actual renderer button rather than directly mounting a test harness.
+- Verify the shell, real nested business values, and authorization header against the latest getter. Store only credential digests in evidence.
+- Exercise close/reopen, close while loading, identity changes/logout, late success/failure, and repeated rounds. Check for stale values, stale notifications, and leftover instances.
+- Report same-origin, cross-origin, and DEV_PROD separately. Creating the Vue host is not proof that remote content is ready.

@@ -166,3 +166,5 @@ Check configuration/types from each real application directory, start its develo
 4. Formal-package builds/deployment bytes; when Providers/registration are needed, actual fields, values, readonly state, fonts and layout.
 
 Document paths, tool writes, type generation, builds, deployment and browser acceptance are distinct evidence. Documentation-only changes do not rebuild a business site or imply that business code has been reorganized.
+
+For engines with their own renderer, read [business props versus host context](app-bridge.md#bridges-inside-third-party-renderers-props-are-not-host-context). Reuse the real host view and its session wiring instead of replacing the host adapter with a manual contract.mount call.
