@@ -42,10 +42,18 @@ import type { FgTypeAuto } from '@fulgurjs/federation/internal/registry.js'
 
 type LoadRemoteFn = (spec: string, opts?: { retries?: number }) => Promise<any>
 
-/** routing prop 的绑定键：basePath + navigation 可用性（同键不重挂、不重复订阅） */
+const navIds = new WeakMap<object, number>()
+let nextNavId = 0
+/** routing prop 的绑定键：basePath + navigation 实例身份（同实例不重挂，换实例触发重建） */
 function routingKey(routing: BridgeHostRouting | undefined): string | undefined {
   if (!routing) return undefined
-  return routing.basePath + '|' + String(routing.navigation && typeof routing.navigation.navigate === 'function')
+  const nav = routing.navigation
+  let id = 0
+  if (nav && typeof nav === 'object' && typeof nav.navigate === 'function') {
+    id = navIds.get(nav) ?? ++nextNavId
+    navIds.set(nav, id)
+  }
+  return routing.basePath + '|' + id
 }
 
 /** 渲染函数形态的错误占位：(error, retry) => ReactNode */

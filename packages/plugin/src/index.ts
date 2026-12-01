@@ -81,23 +81,26 @@ const FULGURJS_STUB_NAMESPACE = 'fulgurjs-opt-stub'
  * ESM 无法动态枚举，必须在 dev server 进程里从真实包取。ESM-only 包（无 CJS 入口）
  * 返回空数组：门面降级为仅 default 导出并保持可用（消费方解构出 undefined 属可容忍降级，非静默失败）。
  */
-const nsExportCache = new Map<string, string[]>()
-function enumerateCjsExports(packageName: string, appRoot: string): string[] {
-  const cached = nsExportCache.get(packageName)
-  if (cached) return cached
-  let names: string[] = []
-  try {
-    const appRequire = createRequire(path.join(appRoot, 'package.json'))
-    const mod = appRequire(packageName) as Record<string, unknown>
-    names = Object.keys(mod)
-  } catch {
-    console.warn(
-      `[fulgurjs] 无法枚举共享依赖 "${packageName}" 的 CJS 导出，预构建门面只会提供默认导出。` +
-        `如果业务代码需要具名导出，请将该依赖加入 optimizeDeps.exclude，使其经过联邦转换流程。`,
-    )
+function createCjsExportEnumerator(): (packageName: string, appRoot: string) => string[] {
+  const nsExportCache = new Map<string, string[]>()
+  return (packageName: string, appRoot: string): string[] => {
+    const cacheKey = `${appRoot}\0${packageName}`
+    const cached = nsExportCache.get(cacheKey)
+    if (cached) return cached
+    let names: string[] = []
+    try {
+      const appRequire = createRequire(path.join(appRoot, 'package.json'))
+      const mod = appRequire(packageName) as Record<string, unknown>
+      names = Object.keys(mod)
+    } catch {
+      console.warn(
+        `[fulgurjs] 无法枚举共享依赖 "${packageName}" 的 CJS 导出，预构建门面只会提供默认导出。` +
+          `如果业务代码需要具名导出，请将该依赖加入 optimizeDeps.exclude，使其经过联邦转换流程。`,
+      )
+    }
+    nsExportCache.set(cacheKey, names)
+    return names
   }
-  nsExportCache.set(packageName, names)
-  return names
 }
 
 function injectInitScript(html: string, scriptSrc: string): string {
@@ -220,12 +223,15 @@ function providerChunkOf(id: string, roots: Array<{ root: string; shareKey: stri
 interface ChunkingMeta {
   getModuleInfo?: (id: string) => { importedIds: readonly string[] } | null
 }
-const providerClosureCache = new Map<string, string | undefined>()
-let providerClosureBuilt = false
+interface ProviderClosureState {
+  cache: Map<string, string | undefined>
+  built: boolean
+}
 
 function providerChunkOfWithClosure(
   id: string,
   roots: Array<{ root: string; shareKey: string; entryId?: string }>,
+  closure: ProviderClosureState,
   meta?: unknown,
   seeds: string[] = [],
 ): string | undefined {
@@ -235,9 +241,9 @@ function providerChunkOfWithClosure(
   if (direct) return direct
   const getModuleInfo = (meta as ChunkingMeta | undefined)?.getModuleInfo
   if (!getModuleInfo) return undefined
-  if (!providerClosureBuilt) {
+  if (!closure.built) {
     // 首次调用：从各 provider 的入口模块 BFS 收集完整静态闭包
-    providerClosureBuilt = true
+    closure.built = true
     debugLog('facade', { stage: 'provider-closure', seeds: seeds.length, hasGetModuleInfo: typeof getModuleInfo === 'function' })
     const visited = new Set<string>()
     const queue: Array<{ id: string; name: string }> = []
@@ -268,13 +274,13 @@ function providerChunkOfWithClosure(
         const directDep = providerChunkOf(depClean, roots)
         if (directDep && directDep !== name) { visited.add(depClean); continue } // 其他 shareKey 的本体根
         visited.add(depClean)
-        providerClosureCache.set(depClean, name)
+        closure.cache.set(depClean, name)
         queue.push({ id: depClean, name })
       }
     }
-    debugLog('facade', { stage: 'provider-closure-done', captured: providerClosureCache.size, sample: [...providerClosureCache.keys()].slice(0, 8).map((k) => k.slice(-60)) })
+    debugLog('facade', { stage: 'provider-closure-done', captured: closure.cache.size, sample: [...closure.cache.keys()].slice(0, 8).map((k) => k.slice(-60)) })
   }
-  return providerClosureCache.get(clean)
+  return closure.cache.get(clean)
 }
 
 /**
@@ -299,7 +305,9 @@ async function resolveSharedImportTarget(
 }
 
 export function federation(options: FederationOptions): Plugin[] {
+  const enumerateCjsExports = createCjsExportEnumerator()
   let remoteSchemaPromise: Promise<string> | null = null
+  const providerClosure: ProviderClosureState = { cache: new Map(), built: false }
   const state: {
     normalized?: NormalizedOptions
     command: 'serve' | 'build'
@@ -593,7 +601,7 @@ export function federation(options: FederationOptions): Plugin[] {
                 // MC-FIX-2：shared 本体闭包优先于用户分组（与 5.2.1 函数形式一致）——
                 // 用户把共享包与它的消费方（如 vue + vue-router）分进同组时，fallback
                 // 动态边落回消费方所在 chunk，与「消费方 →静态→ TLA 门面」构成自等待环
-                return providerChunkOfWithClosure(id, state.providerRoots, meta, state.providerEntrySeeds) ?? userFn(id, meta as never)
+                return providerChunkOfWithClosure(id, state.providerRoots, providerClosure, meta, state.providerEntrySeeds) ?? userFn(id, meta as never)
               }
               const extraBuild = ((extra as any).build ??= {})
               extraBuild.rollupOptions = { ...(extraBuild.rollupOptions ?? {}), output: { manualChunks: wrapped } }
@@ -608,7 +616,7 @@ export function federation(options: FederationOptions): Plugin[] {
                 if (facade) return facade
                 if (isOwnPackageModule(id)) return 'fulgurjs-internal'
                 // MC-FIX-2：同函数形式——shared 本体闭包优先于用户分组（防自等待环）
-                return providerChunkOfWithClosure(id, state.providerRoots, meta, state.providerEntrySeeds)
+                return providerChunkOfWithClosure(id, state.providerRoots, providerClosure, meta, state.providerEntrySeeds)
                   ?? state.manualChunkGroups.get(id.split('?')[0])
                   ?? state.manualChunkGroups.get(id)
               }
@@ -622,7 +630,7 @@ export function federation(options: FederationOptions): Plugin[] {
                 const facade = facadeChunkOf(id)
                 if (facade) return facade
                 if (isOwnPackageModule(id)) return 'fulgurjs-internal'
-                return providerChunkOfWithClosure(id, state.providerRoots, meta, state.providerEntrySeeds)
+                return providerChunkOfWithClosure(id, state.providerRoots, providerClosure, meta, state.providerEntrySeeds)
               } } }
             }
           }
@@ -645,7 +653,7 @@ export function federation(options: FederationOptions): Plugin[] {
             const facade = facadeChunkOf(id)
             if (facade) return facade
             if (isOwnPackageModule(id)) return 'fulgurjs-internal'
-            return providerChunkOfWithClosure(id, state.providerRoots, meta, state.providerEntrySeeds) ?? userFn?.(id, meta)
+            return providerChunkOfWithClosure(id, state.providerRoots, providerClosure, meta, state.providerEntrySeeds) ?? userFn?.(id, meta)
           }
         const extraBuild = ((extra as any).build ??= {})
         if (Array.isArray(userOutput)) {
@@ -688,7 +696,7 @@ export function federation(options: FederationOptions): Plugin[] {
                   // MES admin 的 vue-vendor 组同时吃进真实 vue 与被改写的 vue-router，
                   // 与协商门面的 fallback 动态边互为等待，页面零报错死锁。shared 本体
                   // 闭包优先归入 fulgurjs-provider-* 组，斩断该环（与函数形式语义对齐）。
-                  return providerChunkOfWithClosure(id, state.providerRoots, meta, state.providerEntrySeeds) ?? groupOf(id)
+                  return providerChunkOfWithClosure(id, state.providerRoots, providerClosure, meta, state.providerEntrySeeds) ?? groupOf(id)
                 },
               },
             }
@@ -737,7 +745,7 @@ export function federation(options: FederationOptions): Plugin[] {
             if (prev !== undefined) return prev
             // MC-FIX-2：shared 本体闭包先于用户分组（纯 remote 的 previousMc 不含 5.2.1
             // 包装；用户把共享包与其消费方同组同样会构造 fallback 自等待环）
-            const provider = providerChunkOfWithClosure(id, state.providerRoots, meta, state.providerEntrySeeds)
+            const provider = providerChunkOfWithClosure(id, state.providerRoots, providerClosure, meta, state.providerEntrySeeds)
             if (provider) return provider
             const user = userFn3?.(id, meta)
             if (user !== undefined) return user
@@ -1136,8 +1144,8 @@ export function federation(options: FederationOptions): Plugin[] {
       // pinLoadedShare 收敛实例（见 runtime/index.ts），不依赖 chunk 顺序。
       state.providerRoots = []
       state.providerEntrySeeds = []
-      providerClosureCache.clear()
-      providerClosureBuilt = false
+      providerClosure.cache.clear()
+      providerClosure.built = false
       // commonjs 的 resolve 可能提前 load/transform 本体；在首个异步 resolve 前登记包根，
       // 否则 react-dom 首次变换时尚未登记自身，跨键 require 会永久漏过改写。
       const providerRequire = createRequire(path.join(n.root, 'package.json'))
@@ -1698,12 +1706,21 @@ export function federation(options: FederationOptions): Plugin[] {
 
       // ---- D.5 DEV-001/002/005/006 启动探针（单次快连，WARN 不阻塞）+ schema 缓存 ----
       if (n.remotes.length > 0) {
+        let probeTimer: ReturnType<typeof setTimeout> | undefined
+        let closed = false
+        server.httpServer?.once('close', () => {
+          closed = true
+          if (probeTimer) { clearTimeout(probeTimer); probeTimer = undefined }
+        })
         server.httpServer?.once('listening', () => {
+          if (closed) return
           // 宽限 5s：宿主常先于 remote 启动，降低假阳性
-          setTimeout(() => {
+          probeTimer = setTimeout(() => {
+            probeTimer = undefined
+            if (closed) return
             remoteSchemaPromise ??= probeRemotesAndBuildSchema(n).then(
               genRemoteSchemaModule,
-            )
+            ).catch(() => genEmptyRemoteSchemaModule())
           }, 5000)
         })
       }

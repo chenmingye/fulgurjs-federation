@@ -425,7 +425,8 @@ export function startRemoteTypesSyncLoop(opts: TypesLoopOptions): () => void {
   const controller = new AbortController()
   const outerSignal = opts.signal
   const onOuterAbort = () => controller.abort()
-  outerSignal?.addEventListener('abort', onOuterAbort, { once: true })
+  if (outerSignal?.aborted) controller.abort()
+  else outerSignal?.addEventListener('abort', onOuterAbort, { once: true })
   const log = opts.log ?? ((m: string) => console.log(m))
   const warn = opts.warn ?? ((m: string) => console.warn(m))
   const inFlight = new Map<string, Promise<void>>()
@@ -456,6 +457,14 @@ export function startRemoteTypesSyncLoop(opts: TypesLoopOptions): () => void {
     }
   }
 
+  let pollTimer: ReturnType<typeof setTimeout> | undefined
+  let discoveryTimer: ReturnType<typeof setTimeout> | undefined
+  const clearTimers = (): void => {
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = undefined }
+    if (discoveryTimer) { clearTimeout(discoveryTimer); discoveryTimer = undefined }
+  }
+  controller.signal.addEventListener('abort', clearTimers, { once: true })
+
   const run = (announced: Set<string>): void => {
     if (controller.signal.aborted) return
     void (async () => {
@@ -469,24 +478,32 @@ export function startRemoteTypesSyncLoop(opts: TypesLoopOptions): () => void {
         await p.catch(() => {})
       }
       if (controller.signal.aborted) return
-      const t = setTimeout(() => run(announced), pollMs)
-      controller.signal.addEventListener('abort', () => clearTimeout(t), { once: true })
+      pollTimer = setTimeout(() => {
+        pollTimer = undefined
+        run(announced)
+      }, pollMs)
     })()
   }
   // 首次成功同步后做一次发现检查（TYP-006）：目录未被 tsconfig 覆盖时给最小修法；
   // 只诊断不写配置（普通 dev 启动绝不改写用户 tsconfig）
   let discoveryWarned = false
   const checkDiscoveryOnce = (): void => {
-    if (discoveryWarned) return
+    if (controller.signal.aborted || discoveryWarned) return
     if (!fs.existsSync(opts.typesRoot)) return
     if (fs.readdirSync(opts.typesRoot).length === 0) return
     discoveryWarned = true
     const d = checkTypesDiscovery(opts.root, opts.typesRoot)
     if (!d.covered) warn(`[fulgurjs] ${d.fixHint ?? ''}`)
   }
-  run(new Set())
-  setTimeout(checkDiscoveryOnce, 5000)
+  if (!controller.signal.aborted) {
+    discoveryTimer = setTimeout(() => {
+      discoveryTimer = undefined
+      checkDiscoveryOnce()
+    }, 5000)
+    run(new Set())
+  }
   return () => {
+    clearTimers()
     controller.abort()
     outerSignal?.removeEventListener('abort', onOuterAbort)
   }

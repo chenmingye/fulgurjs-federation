@@ -147,7 +147,7 @@ export interface ReactBridgeRouterConnection {
   /**
    * 已接线 memory router 的就绪合同（可加性导出）：
    * fast 路径（预热已就绪）= 同步已 resolve 的 Promise（element.props.router 等价）；
-   * slow 路径（预热未落定/缺依赖）= 惰性宿主接线完成时 resolve（缺依赖时 reject 清晰错误）。
+   * slow 路径（预热未落定/缺依赖）= 惰性宿主接线完成时 resolve（缺依赖时 reject 清晰错误，提前释放则 reject AbortError）。
    * 宿主内省请优先用它，不要假设 element.props.router 同步存在。
    */
   routerReady: Promise<WiredRouter['router']>
@@ -168,7 +168,6 @@ function wireReactBridgeRouter(
   m: ReactRouterModule,
   routing: BridgeChildRoute,
   routes: RouteObject[],
-  options: { signal?: AbortSignal },
 ): WiredRouter {
   const init = routing.getLocation()
   const router = m.createMemoryRouter(routes, { initialEntries: [init.pathname + init.search + init.hash] })
@@ -203,13 +202,9 @@ function wireReactBridgeRouter(
     dispose() {
       if (disposed) return
       disposed = true
-      options.signal?.removeEventListener('abort', disposeWired)
       unwatch(); sync.dispose(); router.dispose()
     },
   }
-  const disposeWired = () => wired.dispose()
-  options.signal?.addEventListener('abort', disposeWired, { once: true })
-  if (options.signal?.aborted) wired.dispose()
   return wired
 }
 
@@ -217,7 +212,6 @@ function wireReactBridgeRouter(
 function LazyRouterProviderHost(props: {
   routing: BridgeChildRoute
   routes: RouteObject[]
-  signal?: AbortSignal
   isDisposed: () => boolean
   onWired: (w: WiredRouter) => void
 }): ReactElement | null {
@@ -231,7 +225,7 @@ function LazyRouterProviderHost(props: {
         if (!alive) return
         if (routerDomFailure) { setFailure(routerDomFailure); return }
         if (!routerDomModule || props.isDisposed()) return
-        const w = wireReactBridgeRouter(routerDomModule, props.routing, props.routes, { signal: props.signal })
+        const w = wireReactBridgeRouter(routerDomModule, props.routing, props.routes)
         props.onWired(w)
         setWired(w)
       },
@@ -250,45 +244,44 @@ export function createReactBridgeRouter(routing: BridgeChildRoute, routes: Route
   // 宿主未提供路由通道：统一 MFU-034（此前各项目在工厂里手写各式 if (!ctx?.routing) throw）
   if (!routing) throw routingChannelNotProvidedError('react-router')
   let disposed = false
-  let wired: WiredRouter | null = null
+  let wired: WiredRouter | undefined
+  let onCancel: (() => void) | undefined
+  const { signal } = options
   const dispose = () => {
     if (disposed) return
     disposed = true
+    signal?.removeEventListener('abort', dispose)
     wired?.dispose()
+    onCancel?.()
   }
+
+  let element: ReactElement
+  let routerReady: ReactBridgeRouterConnection['routerReady']
   if (routerDomModule) {
-    // fast 路径：与历史行为一致——同步创建 router，element.props.router 可被内省
-    wired = wireReactBridgeRouter(routerDomModule, routing, routes, options)
-    const fastRouter = wired.router
-    const connection: ReactBridgeRouterConnection = {
-      element: createElement(wired.RouterProvider, { router: wired.router }),
-      dispose,
-      routerReady: Promise.resolve(fastRouter),
-    }
-    options.signal?.addEventListener('abort', connection.dispose, { once: true })
-    if (options.signal?.aborted) connection.dispose()
-    return connection
+    wired = wireReactBridgeRouter(routerDomModule, routing, routes)
+    element = createElement(wired.RouterProvider, { router: wired.router })
+    routerReady = Promise.resolve(wired.router)
+  } else {
+    let resolveReady!: (router: WiredRouter['router']) => void
+    routerReady = new Promise((resolve, reject) => {
+      resolveReady = resolve
+      onCancel = () => reject(new DOMException('React 路由连接已取消。', 'AbortError'))
+      void probeRouterDom().then(() => {
+        if (routerDomFailure) { reject(routerDomFailure); dispose() }
+      })
+    })
+    // 可由宿主只使用 element；此时取消和缺依赖也不能造成未处理拒绝。
+    void routerReady.catch(() => {})
+    element = createElement(LazyRouterProviderHost, {
+      routing, routes, isDisposed: () => disposed,
+      onWired: connection => {
+        if (disposed) { connection.dispose(); return }
+        wired = connection
+        resolveReady(connection.router)
+      },
+    })
   }
-  // slow 路径：预热未落定（罕见竞态）或缺依赖（缺依赖错误在首次渲染时以合同内异常暴露）
-  let wireResolve: (r: WiredRouter['router']) => void = () => {}
-  const routerReady = new Promise<WiredRouter['router']>((resolve, reject) => {
-    wireResolve = resolve
-    void probeRouterDom().then(() => {
-      if (routerDomFailure && !routerDomModule) reject(routerDomFailure)
-    }, (e) => reject(e))
-  })
-  const connection: ReactBridgeRouterConnection = {
-    element: createElement(LazyRouterProviderHost, {
-      routing,
-      routes,
-      signal: options.signal,
-      isDisposed: () => disposed,
-      onWired: (w) => { wired = w; wireResolve(w.router) },
-    }),
-    dispose,
-    routerReady,
-  }
-  options.signal?.addEventListener('abort', connection.dispose, { once: true })
-  if (options.signal?.aborted) connection.dispose()
-  return connection
+  if (signal?.aborted) dispose()
+  else signal?.addEventListener('abort', dispose, { once: true })
+  return { element, routerReady, dispose }
 }

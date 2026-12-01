@@ -555,3 +555,92 @@ it.each(['Vue', 'React'])('%s 桥接默认提示脱敏，原始错误保留', as
     expect(original.message).toContain('SYNTHETIC_TOKEN')
   } finally { dispose() }
 })
+
+it.each(['Vue', 'React'] as const)('%s 宿主仅在导航实例更换时重挂并释放旧订阅', async (framework) => {
+  const makeNavigation = () => {
+    const initial = { pathname: '/orders/one', search: '', hash: '' }
+    const unsubscribe = vi.fn()
+    const navigation: import('../src/bridge-router-core').BridgeHostNavigation = {
+      getLocation: () => initial,
+      go: vi.fn(),
+      subscribe: vi.fn(() => unsubscribe),
+      navigate: vi.fn(async (location: typeof initial) => ({ status: 'committed' as const, location })),
+    }
+    return { navigation, unsubscribe }
+  }
+  const a = makeNavigation(), b = makeNavigation()
+  const channels: import('../src/bridge-router-core').BridgeChildRoute[] = []
+  const contract = {
+    routing: { protocol: 1 },
+    mount: vi.fn((_element, _props, { routing }) => { channels.push(routing) }),
+    unmount: vi.fn(),
+  }
+  const loader = async () => ({ default: contract })
+  const config = (navigation: typeof a.navigation) => ({ basePath: '/orders', navigation })
+  const props = ref(config(a.navigation))
+  const root = document.createElement('div')
+  let update: (routing: ReturnType<typeof config>) => Promise<void>
+  let dispose: () => void
+  if (framework === 'Vue') {
+    const Host = createVueBridgeAppWithLoader(loader)('test/bridge')
+    const vue = createApp(defineComponent({ setup: () => () => h(Host, { routing: props.value }) }))
+    vue.mount(root)
+    update = async routing => { props.value = routing; await nextTick() }
+    dispose = () => vue.unmount()
+  } else {
+    const Host = createReactBridgeAppWithLoader(loader)('test/bridge')
+    const react = render(createElement(Host, { routing: config(a.navigation) }))
+    update = async routing => { react.rerender(createElement(Host, { routing })) }
+    dispose = react.unmount
+  }
+  try {
+    await waitFor(() => expect(channels).toHaveLength(1))
+    await update(config(a.navigation))
+    expect(channels).toHaveLength(1)
+    expect(a.unsubscribe).not.toHaveBeenCalled()
+    await update(config(b.navigation))
+    await waitFor(() => expect(channels).toHaveLength(2))
+    expect(contract.unmount).toHaveBeenCalledTimes(1)
+    expect(a.unsubscribe).toHaveBeenCalledTimes(1)
+    expect(b.navigation.subscribe).toHaveBeenCalledTimes(1)
+    const next = { pathname: '/detail', search: '', hash: '' }
+    await expect(channels[0].navigate(next, 'push')).resolves.toMatchObject({ status: 'cancelled' })
+    await expect(channels[1].navigate(next, 'push')).resolves.toMatchObject({ status: 'committed' })
+    expect(a.navigation.navigate).not.toHaveBeenCalled()
+    expect(b.navigation.navigate).toHaveBeenCalledOnce()
+    expect(vi.mocked(b.navigation.navigate).mock.calls[0][0].pathname).toBe('/orders/detail')
+  } finally {
+    dispose()
+  }
+  expect(b.unsubscribe).toHaveBeenCalledTimes(1)
+})
+
+it('React 惰性路由正常接线后释放信号监听和真实 memory router', async () => {
+  const { createReactBridgeRouter } = await import('../src/bridge-router-react')
+  const location = { pathname: '/first', search: '', hash: '' }
+  const unsubscribe = vi.fn()
+  const controller = new AbortController()
+  const add = vi.spyOn(controller.signal, 'addEventListener')
+  const remove = vi.spyOn(controller.signal, 'removeEventListener')
+  const connection = createReactBridgeRouter({
+    getLocation: () => location,
+    subscribe: vi.fn(() => unsubscribe),
+    navigate: vi.fn(),
+    go: vi.fn(),
+    basePath: '/orders',
+  }, [{ path: '*', element: null }], { signal: controller.signal })
+  expect(connection.element.props).not.toHaveProperty('router')
+  try {
+    render(connection.element)
+    const router = await connection.routerReady
+    const released = vi.spyOn(router, 'dispose')
+    expect(router.state.location.pathname).toBe('/first')
+    expect(add).toHaveBeenCalledTimes(1)
+    connection.dispose()
+    expect(released).toHaveBeenCalledOnce()
+    expect(unsubscribe).toHaveBeenCalledOnce()
+    expect(remove).toHaveBeenCalledExactlyOnceWith('abort', add.mock.calls[0][1])
+  } finally {
+    connection.dispose()
+  }
+})

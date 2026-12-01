@@ -56,10 +56,18 @@ export interface VueBridgeAppOptions {
   sessionStorageKey?: string
 }
 
-/** routing prop 的绑定键：normalized basePath + navigation 引用（同键不重挂、不重复订阅） */
+const navIds = new WeakMap<object, number>()
+let nextNavId = 0
+/** routing prop 的绑定键：basePath + navigation 实例身份（同实例不重挂，换实例触发重建） */
 function routingKey(routing: BridgeHostRouting | undefined): string | undefined {
   if (!routing) return undefined
-  return routing.basePath + '|' + String(routing.navigation && typeof routing.navigation.navigate === 'function')
+  const nav = routing.navigation
+  let id = 0
+  if (nav && typeof nav === 'object' && typeof nav.navigate === 'function') {
+    id = navIds.get(nav) ?? ++nextNavId
+    navIds.set(nav, id)
+  }
+  return routing.basePath + '|' + id
 }
 
 type BridgeStatus = 'idle' | 'pending' | 'ready' | 'error'
@@ -263,15 +271,12 @@ export function createVueBridgeAppWithLoader(loadRemote: LoadRemoteFn, automatic
             genAbort = new AbortController()
             let mountOptions: { signal: AbortSignal; routing?: RoutingChannel } = { signal: genAbort.signal }
             if (props.routing) {
-              // URL 同步（§4.1）：协议校验 → 挂载前读最新宿主位置（不能用旧快照）→
-              // 建通道（前缀登记冲突 MFU-030）→ 通道随第三参数交给子应用
+              // URL 同步（§4.1）：协议校验 → 建通道（前缀登记冲突 MFU-030，通道构造内读最新宿主位置）→
+              // 通道随第三参数交给子应用
               assertBridgeRoutingProtocolSpec(spec, contract)
-              const navigation = props.routing.navigation
-              const latestLoc = navigation.getLocation()
               if (myGeneration !== generation) return
-              channel = new RoutingChannel(`bridge-vue:${spec}:${myGeneration}`, props.routing.basePath, navigation, spec)
+              channel = new RoutingChannel(`bridge-vue:${spec}:${myGeneration}`, props.routing.basePath, props.routing.navigation, spec)
               mountOptions = { signal: genAbort.signal, routing: channel }
-              void latestLoc
             }
             // mount 边界单点包装（5.5.0）：子应用契约原样抛出的原始错误 → MFU-016（真实
             // spec + phase + cause）；其余校验/加载错误已是 FgError 诊断，保持原语义

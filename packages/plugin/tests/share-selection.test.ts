@@ -206,17 +206,19 @@ describe('runtime: 同步共享查询（getLoadedShare 补修回归）', () => {
     const b = { v: 'b' }
     rt.registerShare('default', 'lib', '1.0.0', async () => a, { from: 'a' })
     rt.registerShare('default', 'lib', '2.0.0', async () => b, { from: 'b' })
+    let allowHigh = true
     rt.registerPlugins([
       {
         name: 'pick-hi',
         init(hooks) {
-          hooks.resolveShare = (info) => info.available.find((e) => e.version === '2.0.0')
+          hooks.resolveShare = (info) => allowHigh ? info.available.find((e) => e.version === '2.0.0') : undefined
         },
       },
     ])
     expect(await rt.loadShare('lib', { shareKey: 'lib', requiredVersion: '^1.0.0' })).toBe(b)
     expect(rt.getLoadedShare('lib', { shareKey: 'lib', requiredVersion: '^1.0.0' })).toBe(b)
-    // 新插件改判低版本：注册即清空快照，同步查询不得沿用 b
+    // 第一个裁决者放行后由新插件选择低版本，注册时清除旧的 b 快照。
+    allowHigh = false
     rt.registerPlugins([
       {
         name: 'pick-lo',
@@ -830,6 +832,7 @@ describe('异步共享入口屏障', () => {
     await rt.prepareShares(requests)
     expect(hook).toHaveBeenCalledTimes(2)
     expect(rt.getLoadedShare('lib', requests[0].opts)).toEqual({ ok: true })
+    hook.mockResolvedValue(undefined)
     rt.registerPlugins([{ init: (h) => { h.resolveShare = async () => { throw new Error('decision-down') } } }])
     await expect(rt.prepareShares(requests)).rejects.toThrow('decision-down')
     expect(getter).toHaveBeenCalledTimes(2)
@@ -875,4 +878,34 @@ it('另一版本的单例正在异步加载时，同步消费明确拒绝，直�
   release(react19)
   expect(await loading).toBe(react19)
   expect(rt.getLoadedShare('react', opts)).toBe(react19)
+})
+
+it.each(['async', 'sync'] as const)('多个 resolveShare 按顺序采用第一个结果，%s 消费复用快照', async (mode) => {
+  const rt = await fresh()
+  const runtime = rt.getRuntime()
+  const value = { selected: true }
+  rt.registerShare('default', 'chain', '1.0.0', async () => value, { from: 'one' })
+  rt.registerShare('default', 'chain', '2.0.0', async () => ({}), { from: 'two' })
+  const opts = { requiredVersion: '*' }
+  // 同步路径的裁决目标必须已经可以交付，且注册扩展会清空旧裁决快照。
+  await rt.loadShare('chain', { requiredVersion: '1.0.0' })
+  const order: string[] = []
+  const first = vi.fn(() => { order.push('first') })
+  const pick = vi.fn((info: Parameters<NonNullable<import('../src/runtime/index').RuntimeHooks['resolveShare']>>[0]) => {
+    order.push('pick')
+    return info.available.find(entry => entry.version === '1.0.0')
+  })
+  const later = vi.fn(() => { throw new Error('不应执行后一个裁决') })
+  rt.registerPlugins([{ init: hooks => { hooks.resolveShare = first } }])
+  rt.registerPlugins([
+    { init: hooks => { hooks.resolveShare = mode === 'sync' ? pick : async info => pick(info) } },
+    { init: hooks => { hooks.resolveShare = later } },
+  ])
+
+  if (mode === 'async') await runtime.prepareShares([{ name: 'chain', opts }])
+  expect(runtime.loadShareSync('chain', opts)).toEqual({ kind: 'ready', value })
+  expect(await rt.loadShare('chain', opts)).toBe(value)
+  expect(rt.getLoadedShare('chain', opts)).toBe(value)
+  expect(order).toEqual(['first', 'pick'])
+  expect(later).not.toHaveBeenCalled()
 })

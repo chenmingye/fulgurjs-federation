@@ -38,8 +38,14 @@ jobs:
         run: npm test
       - name: Publish
         working-directory: packages/plugin
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           VERSION=$(node -p "require('./package.json').version")
+          if [[ "$RELEASE_TAG" != "v$VERSION" && "$RELEASE_TAG" != "$VERSION" ]]; then
+            echo "Release tag ($RELEASE_TAG) 与 packages/plugin/package.json 版本 ($VERSION) 不一致，终止发布。" >&2
+            exit 1
+          fi
           if [[ "$VERSION" == *-* ]]; then
             npm publish --provenance --access public --tag prerelease
           else

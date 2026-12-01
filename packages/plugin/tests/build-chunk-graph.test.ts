@@ -305,3 +305,57 @@ describe.each(['rollup', 'rolldown'] as const)('WP2: chunk 图不变量（engine
     }
   })
 })
+
+it('同进程并行构建各自按共享依赖闭包分包，与串行产物一致', async () => {
+  const vite = await loadVite('rollup')
+  const temp = fs.mkdtempSync(path.join(HOST_VUE_ROOT, '.parallel-build-'))
+  const app = (suffix: string) => {
+    const root = path.join(temp, suffix)
+    const provider = 'shared-' + suffix
+    const leaf = 'leaf-' + suffix
+    for (const [name, source] of [
+      [provider, `export { value } from '${leaf}'`],
+      [leaf, `export const value = '${suffix}'`],
+    ]) {
+      const folder = path.join(root, 'node_modules', name)
+      fs.mkdirSync(folder, { recursive: true })
+      fs.writeFileSync(path.join(folder, 'package.json'), JSON.stringify({ name, version: '1.0.0', type: 'module', main: 'index.js' }))
+      fs.writeFileSync(path.join(folder, 'index.js'), source)
+    }
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'app-' + suffix, dependencies: { [provider]: '1.0.0' } }))
+    fs.writeFileSync(path.join(root, 'index.html'), '<script type="module" src="/entry.js"></script>')
+    fs.writeFileSync(path.join(root, 'entry.js'), `import { value } from '${provider}'; console.log(value)`)
+
+    return async (wait?: () => Promise<void>) => {
+      const output = await vite.build({
+        root, configFile: false, logLevel: 'silent',
+        plugins: [
+          ...federation({ name: 'app-' + suffix, dts: false, exposes: { './entry': './entry.js' }, shared: { [provider]: { singleton: true } } }),
+          { name: 'parallel-barrier', async buildEnd() { await wait?.() } },
+        ],
+        build: { write: false, rollupOptions: { output: { manualChunks: id => id.includes('/' + leaf + '/') ? 'user-vendor' : undefined } } },
+      }) as import('vite').RollupOutput
+      return output.output.filter(chunk => chunk.type === 'chunk').map(chunk => ({
+        name: chunk.name,
+        modules: Object.keys(chunk.modules).filter(id => id.startsWith(root)).map(id => path.relative(root, id)).sort(),
+      })).sort((a, b) => a.name.localeCompare(b.name))
+    }
+  }
+  try {
+    const a = app('a'), b = app('b')
+    const serial = [await a(), await b()]
+    for (const [index, suffix] of ['a', 'b'].entries()) {
+      const chunk = serial[index].find(chunk => chunk.name === 'fulgurjs-provider-shared-' + suffix)
+      expect(chunk?.modules).toContain(`node_modules/leaf-${suffix}/index.js`)
+    }
+    let unblock!: () => void
+    const bothBuilt = new Promise<void>(resolve => { unblock = resolve })
+    let arrivals = 0
+    const wait = () => { if (++arrivals === 2) unblock(); return bothBuilt }
+    const concurrent = await Promise.all([a(wait), b(wait)])
+    expect(arrivals).toBe(2)
+    expect(concurrent).toEqual(serial)
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
+}, 15000)

@@ -608,7 +608,7 @@ Return value of `createReactBridgeRouter`.
 | Field | Type | Usage |
 |---|---|---|
 | `element` | `ReactElement` | Return as the child application's root from the bridge factory. |
-| `routerReady` | `Promise<Router>` | Resolves when the memory router is wired; rejects if dependencies cannot load. Await this promise instead of assuming `element.props.router` exists synchronously. |
+| `routerReady` | `Promise<Router>` | Resolves when the memory router is wired; rejects if dependencies cannot load or with `AbortError` when disposed before wiring. Await this promise instead of assuming `element.props.router` exists synchronously. |
 | `dispose` | `() => void` | Release routing subscriptions and wiring during bridge cleanup. |
 
 ## Application / ApplicationHandle

@@ -1,6 +1,7 @@
 // @vitest-environment node
 /** URL 同步补修：真实 Router 的历史动作、取消、并发与错误语义。 */
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { getEventListeners } from 'node:events'
 import { createMemoryHistory, createRouter, isNavigationFailure, NavigationFailureType } from 'vue-router'
 import { createMemoryRouter, redirect } from 'react-router-dom'
 import { RoutingChannel, normalizeBasePath, type BridgeLocation, type BridgeHostNavigation } from '../src/bridge-router-core'
@@ -452,5 +453,58 @@ describe('广播应用 duplicated 失败不误报 MFU-033（终验 E）', () => 
     await new Promise((r) => setTimeout(r, 40))
     spy.mockRestore()
     expect(errors.join('\n')).toContain('MFU-033')
+  })
+})
+
+describe('React 路由就绪与取消', () => {
+  it.each(['dispose', 'signal'] as const)('已预热时 %s 释放监听和路由', async (mode) => {
+    await __reactRouterDomReady()
+    const { channel } = host()
+    const controller = new AbortController()
+    const connection = createReactBridgeRouter(channel, [{ path: '*', element: null }], { signal: controller.signal })
+    cleanups.push(connection.dispose)
+    const router = await connection.routerReady
+    const dispose = vi.spyOn(router, 'dispose')
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(1)
+    if (mode === 'dispose') connection.dispose()
+    else controller.abort()
+    connection.dispose()
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+  })
+
+  it.each(['dispose', 'signal', 'missing'] as const)('惰性路由 %s 及时落定，隔离迟到加载', async (mode) => {
+    vi.resetModules()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const failure = new Error('受控缺少 react-router-dom')
+    const create = vi.fn(createMemoryRouter)
+    vi.doMock('react-router-dom', async () => {
+      await gate
+      if (mode === 'missing') throw failure
+      return { createMemoryRouter: create, RouterProvider: () => null }
+    })
+    const controller = new AbortController()
+    try {
+      const { channel } = host()
+      const router = await import('../src/bridge-router-react')
+      const conn = router.createReactBridgeRouter(channel, [{ path: '*', element: null }], { signal: controller.signal })
+      cleanups.push(conn.dispose)
+      if (mode === 'dispose') conn.dispose()
+      else if (mode === 'signal') controller.abort()
+      else release()
+      // 跨过一次事件循环才观察 Promise。未接管的拒绝会被 Vitest 记录为未处理异常。
+      await new Promise<void>(resolve => setImmediate(resolve))
+      if (mode === 'missing') await expect(conn.routerReady).rejects.toMatchObject({ cause: failure })
+      else await expect(conn.routerReady).rejects.toMatchObject({ name: 'AbortError' })
+      expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+      release()
+      await router.__reactRouterDomReady()
+      expect(create).not.toHaveBeenCalled()
+    } finally {
+      release()
+      vi.doUnmock('react-router-dom')
+      vi.resetModules()
+    }
   })
 })

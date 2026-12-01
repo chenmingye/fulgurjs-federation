@@ -206,7 +206,6 @@ function createRuntime() {
   // loaded:true的注册表示宿主已在使用该物理副本；getter尚未回填不等于可被同版本远程接管。
   const hostShareReservations = new WeakSet<ShareEntry>()
   const remotes = new Map<string, RemoteInternal>()
-  const plugins: RuntimePlugin[] = []
   /** 同一版本组合只告警一次，避免多个页面重复导入共享依赖时刷屏。 */
   const reportedSingletonSkews = new Set<string>()
   // 同一消费条件的已完成裁决；value 未就绪时供 provider 内同步依赖复用决策。
@@ -225,14 +224,27 @@ function createRuntime() {
     console.warn(`[fulgurjs] ${name} 钩子失败（不影响加载），请检查：`, diagnosticMessage(error))
   }
 
-  const hooks: RuntimeHooks = {}
-  const applyPlugins = () => {
-    for (const p of plugins) {
-      try {
-        p.init?.(hooks)
-      } catch (err) {
-        console.warn('[fulgurjs] 扩展初始化失败，请检查：', p.name, diagnosticMessage(err))
-      }
+  const initializedPlugins = new WeakSet<RuntimePlugin>()
+  const hookLists: { [K in keyof RuntimeHooks]-?: NonNullable<RuntimeHooks[K]>[] } = {
+    resolveShare: [], beforeLoadRemote: [], afterLoadRemote: [], onRemoteError: [],
+  }
+  const { resolveShare } = hookLists
+  function observe<K extends 'beforeLoadRemote' | 'afterLoadRemote' | 'onRemoteError'>(
+    key: K, info: Parameters<NonNullable<RuntimeHooks[K]>>[0],
+  ): void {
+    for (const hook of hookLists[key] as Array<(value: typeof info) => void>) {
+      try { hook(info) } catch (error) { if (key !== 'onRemoteError') warnObserver(key, error) }
+    }
+  }
+  const shareInfo = (name: string, opts: LoadShareOptions, picked?: ShareEntry) => {
+    const shareScope = opts.shareScope || 'default'
+    const shareKey = opts.shareKey || name
+    return { shareKey, shareScope, requiredVersion: opts.requiredVersion, picked, available: Object.values(getScope(shareScope)[shareKey] || {}) }
+  }
+  const resolveAsync = async (info: ReturnType<typeof shareInfo>): Promise<ShareEntry | void> => {
+    for (const hook of resolveShare) {
+      const picked = await hook(info)
+      if (picked) return picked
     }
   }
 
@@ -451,9 +463,7 @@ function createRuntime() {
    */
   function emitError(info: { remote: string; error: FgError }) {
     if (markRemoteErrorReported(info.error)) return
-    try {
-      hooks.onRemoteError?.(info)
-    } catch {}
+    observe('onRemoteError', info)
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('fulgurjs:error', { detail: info }))
     }
@@ -532,9 +542,18 @@ function createRuntime() {
   }
 
   function registerPlugins(list: RuntimePlugin[]): void {
-    plugins.push(...list)
     resolvedShareSnapshots.clear()
-    applyPlugins()
+    for (const plugin of list) {
+      if (initializedPlugins.has(plugin)) continue
+      initializedPlugins.add(plugin)
+      const hooks: RuntimeHooks = {}
+      try { plugin.init?.(hooks) }
+      catch (error) { console.warn('[fulgurjs] 扩展初始化失败，请检查：', plugin.name, diagnosticMessage(error)) }
+      for (const key of Object.keys(hookLists) as Array<keyof RuntimeHooks>) {
+        const hook = hooks[key]
+        if (typeof hook === 'function') (hookLists[key] as typeof hook[]).push(hook)
+      }
+    }
   }
 
   function selectShareEntry(name: string, opts: LoadShareOptions, readyOnly = false): ShareEntry | undefined {
@@ -660,9 +679,8 @@ function createRuntime() {
   async function loadShare(name: string, opts: LoadShareOptions = {}): Promise<any> {
     const scopeName = opts.shareScope || 'default'
     const shareKey = opts.shareKey || name
-    const byName = getScope(scopeName)[shareKey] || {}
     const requestKey = shareRequestKey(name, opts)
-    const snapshot = hooks.resolveShare ? resolvedShareSnapshots.get(requestKey) : undefined
+    const snapshot = resolveShare.length ? resolvedShareSnapshots.get(requestKey) : undefined
     let entry = snapshot || selectShareEntry(name, opts)
     if (!entry) {
       if (opts.fallback) {
@@ -678,14 +696,8 @@ function createRuntime() {
       emitError({ remote: shareKey, error: err })
       throw err
     }
-    if (hooks.resolveShare && !snapshot) {
-      const picked = await hooks.resolveShare({
-        shareKey,
-        shareScope: scopeName,
-        requiredVersion: opts.requiredVersion,
-        picked: entry,
-        available: Object.values(byName),
-      })
+    if (resolveShare.length && !snapshot) {
+      const picked = await resolveAsync(shareInfo(name, opts, entry))
       if (picked) entry = picked
       // 异步决策先于 provider 求值发布；provider 内的同步 CJS 消费可复用
       // 同一决策，不会重新执行异步 hook。
@@ -694,7 +706,7 @@ function createRuntime() {
     // value 已就绪（含 CJS 垫片 pin 的本地副本与先完成的协商）：直接复用，不再重复
     // get()——保证任何消费者都不会绕过已确定的实例拿到第二份。
     if (entry.value !== undefined) {
-      resolvedShareSnapshots.set(shareRequestKey(name, opts), entry)
+      resolvedShareSnapshots.set(requestKey, entry)
       return entry.value
     }
     entry.loaded = true
@@ -738,7 +750,7 @@ function createRuntime() {
    * 自定义 resolveShare 只能复用同一消费条件下的成功结果，不能同步猜测异步 hook。
    */
   function getLoadedShare(name: string, opts: LoadShareOptions = {}): any {
-    if (hooks.resolveShare) return resolvedShareSnapshots.get(shareRequestKey(name, opts))?.value
+    if (resolveShare.length) return resolvedShareSnapshots.get(shareRequestKey(name, opts))?.value
     return selectShareEntry(name, opts, true)?.value
   }
 
@@ -783,17 +795,18 @@ function createRuntime() {
   function loadShareSync(name: string, opts: LoadShareOptions): { kind: 'ready' | 'local'; value?: any } {
     const scopeName = opts.shareScope || 'default'
     const shareKey = opts.shareKey || name
-    if (hooks.resolveShare) {
+    if (resolveShare.length) {
       const snapKey = shareRequestKey(name, opts)
       const snap = resolvedShareSnapshots.get(snapKey)
       if (snap && snap.value !== undefined) return { kind: 'ready', value: snap.value }
-      const pickedRaw = snap || hooks.resolveShare({
-        shareKey,
-        shareScope: scopeName,
-        requiredVersion: opts.requiredVersion,
-        picked: selectShareEntry(name, opts),
-        available: Object.values(getScope(scopeName)[shareKey] || {}),
-      }) as unknown
+      let pickedRaw: unknown = snap
+      if (!snap) {
+        const info = shareInfo(name, opts, selectShareEntry(name, opts))
+        for (const hook of resolveShare) {
+          pickedRaw = hook(info)
+          if (pickedRaw) break
+        }
+      }
       // thenable 检测先于类型窄化：hook 返回 Promise = 同步路径不可等待的决策（明确拒绝）
       if (pickedRaw && typeof (pickedRaw as { then?: unknown }).then === 'function') {
         // 诊断已经同步交付；仍须接管异步结果，避免 hook 后续拒绝变成
@@ -801,16 +814,16 @@ function createRuntime() {
         void Promise.resolve(pickedRaw).catch(() => {})
         throw new FgError(
           ErrorCodes.SHARE_NOT_AVAILABLE,
-          `现象：resolveShare 对共享 "${shareKey}" 返回了 Promise，但该共享正被同步静态导入消费（Vite 8 同步协商门面）。\n` +
-            `原因：模块求值期无法等待异步决策；静态导入不能静默忽略 hook 决策。\n` +
-            `修法：Vite 8 HTML 入口会先完成异步协商；其他入口请先动态 loadShare 建立快照，再导入消费者，或让该键同步返回 picked。`,
+          `现象：同步导入 "${shareKey}" 时 resolveShare 返回 Promise。\n` +
+            `原因：模块求值期无法等待异步裁决。\n` +
+            `修法：使用 Vite 8 HTML 入口，或先 await loadShare(...) 再导入，也可让该键同步返回 picked。`,
           { shareKey, requiredVersion: opts.requiredVersion, syncUnsupported: true },
         )
       }
       const picked = pickedRaw as ShareEntry
       if (picked) {
         if (picked.value !== undefined) {
-          resolvedShareSnapshots.set(shareRequestKey(name, opts), picked)
+          resolvedShareSnapshots.set(snapKey, picked)
           return { kind: 'ready', value: picked.value }
         }
         if (picked.version !== undefined && picked.version === opts.localVersion && !hostShareReservations.has(picked)) return { kind: 'local' }
@@ -863,16 +876,12 @@ function createRuntime() {
 
   /** 内部入口屏障：先完成所有 hook 决策，再加载 provider，最后执行消费者。 */
   async function prepareShares(requests: Array<{ name: string; opts: LoadShareOptions }>): Promise<void> {
-    if (!hooks.resolveShare) return
+    if (!resolveShare.length) return
     for (const { name, opts } of requests) {
       const key = shareRequestKey(name, opts)
       if (resolvedShareSnapshots.has(key)) continue
       const entry = selectShareEntry(name, opts)
-      const picked = await hooks.resolveShare({
-        shareKey: opts.shareKey || name, shareScope: opts.shareScope || 'default',
-        requiredVersion: opts.requiredVersion, picked: entry,
-        available: Object.values(getScope(opts.shareScope || 'default')[opts.shareKey || name] || {}),
-      }) || entry
+      const picked = await resolveAsync(shareInfo(name, opts, entry)) || entry
       if (picked) resolvedShareSnapshots.set(key, picked)
     }
     for (const { name, opts } of requests) await loadShare(name, opts)
@@ -1130,17 +1139,13 @@ function createRuntime() {
     if (module && lifecycleSyncRemote === name) {
       throw new FgError(
         ErrorCodes.SETUP_RECURSION,
-        `现象：加载 "${spec}" 时，远程应用 "${name}" 的 setup/onSession 又同步加载了自身模块，形成循环等待。\n` +
-          `原因：初始化尚未完成，不能等待自身的初始化结果。\n修法：不要在 setup/onSession 中加载同一远程的模块；请在页面组件中加载，或通过 context 解耦。`,
+        `现象："${spec}" 的 setup/onSession 同步加载自身模块。\n` +
+          `原因：初始化等待自身完成，形成循环。\n修法：将同一远程的加载移到页面组件，或通过 context 解耦。`,
         { remote: name },
       )
     }
     // WP6：观测 hook 自身抛错不把成功的模块加载改成失败（仅告警）
-    try {
-      hooks.beforeLoadRemote?.({ remote: name, module })
-    } catch (hookErr) {
-      warnObserver('beforeLoadRemote', hookErr)
-    }
+    observe('beforeLoadRemote', { remote: name, module })
     const remote = remotes.get(name)
     if (!remote) {
       throw new FgError(
@@ -1222,11 +1227,7 @@ function createRuntime() {
       }
       throw err
     }
-    try {
-      hooks.afterLoadRemote?.({ remote: name, module, module_ns: ns })
-    } catch (hookErr) {
-      warnObserver('afterLoadRemote', hookErr)
-    }
+    observe('afterLoadRemote', { remote: name, module, module_ns: ns })
     // MFU-009：加载到的模块没有任何导出——exposes 指向了不导出内容的文件（误导出/空文件）。
     // 仅告警不抛错：命名空间为空对调用方必然不可用，但保留返回值避免破坏既有容错路径
     if (ns && typeof ns === 'object' && Object.keys(ns).length === 0) {
@@ -1287,7 +1288,13 @@ function createRuntime() {
     }
     const inject = (href: string, as: 'modulepreload' | 'style'): Promise<void> => {
       if (typeof document === 'undefined') return Promise.resolve()
-      const existing = document.querySelector(`link[href="${href}"]`) as HTMLLinkElement | null
+      const rel = as === 'style' ? 'stylesheet' : 'modulepreload'
+      const link = document.createElement('link')
+      link.rel = rel
+      link.href = href
+      const existing = Array.from(document.getElementsByTagName('link')).find(
+        existing => existing.rel === rel && existing.href === link.href,
+      )
       if (existing) {
         // Only wait on stylesheets whose load event this runtime tracks; an unrelated existing
         // link may have completed before listeners could be attached.
@@ -1295,9 +1302,6 @@ function createRuntime() {
           ? (stylesheetLoads.get(existing) ?? Promise.resolve())
           : Promise.resolve()
       }
-      const link = document.createElement('link')
-      link.rel = as === 'style' ? 'stylesheet' : 'modulepreload'
-      link.href = href
       if (mode === 'prefetch') {
         // prefetch 语义：低优先级，等浏览器空闲
         ;(link as any).fetchPriority = 'low'

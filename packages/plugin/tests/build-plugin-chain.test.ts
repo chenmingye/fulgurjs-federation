@@ -12,7 +12,7 @@
  *   3. 同文件 runtime 静态导入 + 远程动态导入并存时远程导入仍被改写（c8c0ac1 回归类）；
  *   4. transformModule 幂等（重复经过 transform 不重复 prepend helper、不二次包装）。
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -234,4 +234,32 @@ describe('WP1: transformModule 幂等（auto-import 兜底重复跑安全）', (
       fs.rmSync(root, { recursive: true, force: true })
     }
   })
+})
+
+it('dev server 在启动宽限结束前关闭，不执行已计划的远程探针', async () => {
+  const vite = await loadVite('rollup')
+  const root = fs.mkdtempSync(path.join(HOST_VUE_ROOT, '.probe-close-'))
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('测试期间不得探测远程'))
+  let server: import('vite').ViteDevServer | undefined
+  try {
+    server = await vite.createServer({
+      root, configFile: false, logLevel: 'silent', optimizeDeps: { noDiscovery: true },
+      server: { host: '127.0.0.1', port: 0 },
+      plugins: federation({ name: 'closing-host', dts: false, remotes: { child: { dev: 'http://127.0.0.1:19' } } }),
+    })
+    // 只切换定时器，保留实际 HTTP 监听、关闭及 Vite 的异步清理。
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await server.listen()
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+    await server.close()
+    await vi.advanceTimersByTimeAsync(5100)
+    expect(fetch).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+    await server?.close()
+    warn.mockRestore()
+    fetch.mockRestore()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

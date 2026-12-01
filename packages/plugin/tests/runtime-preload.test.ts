@@ -1,3 +1,4 @@
+import { JSDOM } from 'jsdom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 afterEach(() => {
@@ -19,10 +20,7 @@ describe('runtime: loadRemote exposes manifest CSS before resolving the module',
     }> = []
     const document = {
       baseURI: 'https://host.example.test/main/',
-      querySelector(selector: string) {
-        const href = selector.match(/^link\[href="(.*)"\]$/)?.[1]
-        return links.find((link) => link.href === href) ?? null
-      },
+      getElementsByTagName: () => links,
       createElement() {
         const listeners = new Map<string, () => void>()
         return {
@@ -98,9 +96,7 @@ describe('runtime: preloadRemote manifest 契约（WP4/WP6 对齐）', () => {
     const links: Array<{ rel: string; href: string; sheet: object | null }> = []
     const document = {
       baseURI: 'https://host.example.test/main/',
-      querySelector() {
-        return null
-      },
+      getElementsByTagName: () => links,
       createElement() {
         return { rel: '', href: '', sheet: null }
       },
@@ -158,7 +154,7 @@ describe('runtime: preloadRemote manifest 契约（WP4/WP6 对齐）', () => {
     const links: Array<{ rel: string; href: string; sheet: object | null }> = []
     vi.stubGlobal('document', {
       baseURI: 'https://host.example.test/',
-      querySelector: () => null,
+      getElementsByTagName: () => links,
       createElement: () => ({ rel: '', href: '', sheet: null }),
       head: { appendChild: (l: (typeof links)[number]) => (links.push(l), l) },
     })
@@ -172,4 +168,34 @@ describe('runtime: preloadRemote manifest 契约（WP4/WP6 对齐）', () => {
     await preloadRemote('hung')
     expect(links.map((l) => l.href)).toContain('/x/fulgurjs-remoteEntry.js')
   })
+})
+
+it.each(['?x=\\data', '?x="quoted"'])('样式 URL %s 按规范地址和用途去重', async (query) => {
+  vi.resetModules()
+  vi.stubGlobal('__FULGURJS_RUNTIME__', undefined)
+  const { window } = new JSDOM('', { url: 'https://host.example.test/' })
+  vi.stubGlobal('window', window)
+  vi.stubGlobal('document', window.document)
+  const asset = '/remote/page.css' + query
+  const early = window.document.createElement('link')
+  early.rel = 'modulepreload'
+  early.href = asset
+  window.document.head.appendChild(early)
+  const errors = vi.fn()
+  window.addEventListener('fulgurjs:error', errors)
+  vi.stubGlobal('fetch', async () => ({
+    ok: true, json: async () => ({ exposes: { './Page': { css: [asset] } } }),
+  }))
+  try {
+    const { registerRemote, preloadRemote } = await import('../src/runtime/index')
+    registerRemote({ name: 'remote', entry: '/remote/entry.js', manifestUrl: '/remote/manifest.json' })
+    await preloadRemote('remote/Page', { mode: 'prefetch' })
+    await preloadRemote('remote/Page', { mode: 'prefetch' })
+    const styles = window.document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')
+    expect(styles).toHaveLength(1)
+    expect(styles[0].href).toBe(early.href)
+    expect(errors).not.toHaveBeenCalled()
+  } finally {
+    window.close()
+  }
 })

@@ -675,3 +675,39 @@ describe('WP6: 运行时输入与加载容错', () => {
     }
   })
 })
+
+it('分批注册运行时扩展只初始化一次，观察回调按顺序且各自隔离异常', async () => {
+  const rt = await fresh()
+  const calls: string[] = []
+  const makePlugin = (name: string, throws: boolean) => ({
+    name,
+    init: vi.fn((hooks: import('../src/runtime/index').RuntimeHooks) => {
+      for (const kind of ['beforeLoadRemote', 'afterLoadRemote', 'onRemoteError'] as const) {
+        hooks[kind] = () => {
+          calls.push(name + ':' + kind)
+          if (throws) throw new Error('受控观察回调失败')
+        }
+      }
+    }),
+  })
+  const a = makePlugin('A', true), b = makePlugin('B', false)
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    rt.registerPlugins([a])
+    rt.registerPlugins([b, a])
+    expect(a.init).toHaveBeenCalledTimes(1)
+    expect(b.init).toHaveBeenCalledTimes(1)
+    rt.registerRemote({
+      name: 'observed',
+      promise: async () => ({ get: async (name: string) => name === './ok' ? { value: 1 } : Promise.reject(new Error('受控加载失败')) }),
+    })
+    await expect(rt.loadRemote('observed/ok')).resolves.toEqual({ value: 1 })
+    await expect(rt.loadRemote('observed/fail')).rejects.toThrow('受控加载失败')
+    expect(calls).toEqual([
+      'A:beforeLoadRemote', 'B:beforeLoadRemote', 'A:afterLoadRemote', 'B:afterLoadRemote',
+      'A:beforeLoadRemote', 'B:beforeLoadRemote', 'A:onRemoteError', 'B:onRemoteError',
+    ])
+  } finally {
+    warn.mockRestore()
+  }
+})

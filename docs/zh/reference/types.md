@@ -607,7 +607,7 @@ import type { ReactBridgeRouterConnection } from '@fulgurjs/federation/react'
 | 字段 | 类型 | 用法 |
 |---|---|---|
 | `element` | `ReactElement` | 返回给桥接工厂，作为子应用根节点。 |
-| `routerReady` | `Promise<Router>` | 等待 memory router 完成接线；依赖缺失会 reject。需要访问 router 时等待此 Promise，不假设 `element.props.router` 同步存在。 |
+| `routerReady` | `Promise<Router>` | 等待 memory router 完成接线；依赖缺失会 reject，接线前释放会以 `AbortError` 拒绝。需要访问 router 时等待此 Promise，不假设 `element.props.router` 同步存在。 |
 | `dispose` | `() => void` | 卸载时解除路由订阅与接线。与桥接生命周期清理一起调用。 |
 
 ## Application / ApplicationHandle

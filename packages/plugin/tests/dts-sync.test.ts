@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import { getEventListeners } from 'node:events'
 import { syncRemoteTypes, removeGeneratedTypes, manifestUrlFromEntry, readMetadata, startRemoteTypesSyncLoop } from '../src/dts-sync'
 import { createDevTypesServer } from '../src/dts-serve'
 import { runTypesCommand } from '../src/dts-cli'
@@ -433,4 +434,54 @@ it('同步换代保留账本外的用户声明，未登记的同名文件冲突�
   expect(rejected.status).toBe('failed')
   expect(rejected.message).toContain('TYP-003')
   expect(fs.readFileSync(conflict, 'utf8')).toBe('declare const manualFile: string\n')
+})
+
+it('多轮类型轮询只用一个取消监听，停止清理定时器，重启仍能同步', async () => {
+  const root = path.join(tmp, 'poll-lifecycle')
+  const typesRoot = path.join(root, 'types')
+  const signals: AbortSignal[] = []
+  const Abort = globalThis.AbortController
+  vi.stubGlobal('AbortController', class extends Abort {
+    constructor() { super(); signals.push(this.signal) }
+  })
+  vi.useFakeTimers()
+  const router = fetchRouter(makeBundle({ value: 'export type Value = string\n' }))
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = String(input)
+    return new Response(url.endsWith('.json') ? JSON.stringify(await router.json(url)) : await router.text(url))
+  })
+  const onSynced = vi.fn()
+  const warn = vi.fn()
+  const opts = { root, typesRoot, remotes: [{ key: 'remote', devEntry: 'http://remote.test/@fulgurjs-entry.js' }], pollMs: 10, onSynced, warn, log: vi.fn() }
+  let stop: (() => void) | undefined
+  try {
+    stop = startRemoteTypesSyncLoop(opts)
+    const signal = signals[0]
+    await vi.advanceTimersByTimeAsync(180)
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('manifest')).length).toBeGreaterThan(10)
+    expect(getEventListeners(signal, 'abort')).toHaveLength(1)
+    expect(onSynced).toHaveBeenCalledTimes(1)
+    stop()
+    const fetches = fetchMock.mock.calls.length
+    expect(getEventListeners(signal, 'abort')).toHaveLength(0)
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fetchMock).toHaveBeenCalledTimes(fetches)
+    expect(warn).not.toHaveBeenCalled()
+
+    const preAborted = startRemoteTypesSyncLoop({ ...opts, signal: AbortSignal.abort() })
+    expect(vi.getTimerCount()).toBe(0)
+    expect(fetchMock).toHaveBeenCalledTimes(fetches)
+    preAborted()
+
+    fs.rmSync(typesRoot, { recursive: true })
+    stop = startRemoteTypesSyncLoop(opts)
+    await vi.advanceTimersByTimeAsync(20)
+    expect(onSynced).toHaveBeenCalledTimes(2)
+  } finally {
+    stop?.()
+    vi.useRealTimers()
+    fetchMock.mockRestore()
+    vi.unstubAllGlobals()
+  }
 })
