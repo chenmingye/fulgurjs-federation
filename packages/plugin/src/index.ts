@@ -15,7 +15,6 @@ import {
   INIT_VIRTUAL_ID,
   RUNTIME_PROXY_VIRTUAL_ID,
   RUNTIME_VIRTUAL_ID,
-  SHARED_FACADE_PREFIX,
   SHARED_NS_FACADE_PREFIX,
   type NormalizedOptions,
   type NormalizedShared,
@@ -34,13 +33,9 @@ import {
   genBindingFacade,
   genRuntimeProxyModule,
   genBuildRemoteEntry,
-  genDevManifest,
   genDevProvides,
-  genDevRemoteEntry,
   genInitModule,
   genAsyncBootstrap,
-  genProdManifest,
-  genReactRefreshPublisherScript,
   genReactRefreshShim,
   genRemoteBindingFacade,
   genCjsNsFacade,
@@ -48,17 +43,21 @@ import {
   genSharedNsFacade,
   genBindingFacadeSync,
   genSharedNsFacadeSync,
-  genProdRetryHelper,
-  REACT_REFRESH_GLOBAL_KEY,
   REACT_REFRESH_SHIM_URL,
   type ManifestExposeEntry,
 } from './virtual'
-import { createDevTypesServer, isTypesInputChange, type DevTypesServer } from './dts-serve'
-import { startRemoteTypesSyncLoop, removeGeneratedTypes } from './dts-sync'
-import { generateTypesBundle } from './dts-generate'
-import { probeRemotesAndBuildSchema, genEmptyRemoteSchemaModule, genRemoteSchemaModule } from './remote-schema'
+import { genEmptyRemoteSchemaModule } from './remote-schema'
 import { formatFulgurjsDiagnostic, debugLog, redactModulePath } from './diagnostics'
-import { corsHeadersFor, isNonLoopbackHost } from './dev-cors'
+import { isNonLoopbackHost } from './dev-cors'
+import { createDevServerController } from './dev-server'
+import {
+  configureBuildManualChunks,
+  configureRolldownOutputOptions,
+  createProviderClosureState,
+  type ProviderRoot,
+} from './build-chunking'
+import { runGenerateBundlePost } from './build-bundle'
+import { createDevClientCompatPlugin, createReactRefreshPublisherPlugin } from './dev-compat'
 import { syncViteCacheMarker } from './vite-cache'
 import { repairRolldownAsyncMarks } from './async-mark-repair'
 
@@ -117,171 +116,6 @@ function injectInitScript(html: string, scriptSrc: string): string {
   return tag + html
 }
 
-/**
- * D6（2026-09-22）：门面/运行时虚拟模块的强制分组与判定。
- * 背景：双向宿主开启 devSharedSelf 后 node_modules 参与门面化；若用户配置 manualChunks
- * 强制分组（对象/函数形式），被分组包（如 vue-vendor 组内的 vue-router）内部对 shared 键
- * 的导入被改写为协商门面，而门面又被 rollup 归入其他强制组（跟随其最大消费方），
- * 形成跨组静态环 → 门面 TLA 的求值顺序错位，运行时 TypeError（协商函数未初始化）。
- * 修复：manualChunks 包装注入——门面/运行时虚拟模块按 shareKey 隔离进插件专属组
- * （fulgurjs-runtime 单独一组作为公共底座；各 shareKey 门面一组，按需下载不拖累首屏）。
- * 门面组对外零静态依赖（virtual.ts 门面动态化：runtime/本体均 await import），
- * 与任何用户分组正交，数学上不可能成环。
- */
-const RUNTIME_CHUNK_NAME = 'fulgurjs-runtime'
-const REMOTE_FACADE_CHUNK_NAME = 'fulgurjs-remote-facades'
-/**
- * V8-FIX（2026-10-01）：shared 本体闭包目录 → 门面同组归并。
- * rolldown（vite 8）会把「loadShare fallback 的动态 import 目标」（shared 本体入口，如
- * node_modules/vue/dist/vue.runtime.esm-bundler.js）拆成独立 chunk，并把入口壳的 re-export
- * 绑定转发改道经门面 chunk（门面 chunk 里持有本体真身符号），构造出
- * 「门面 chunk(TLA await loadShare) ↔ 本体 chunk」的 chunk 级 TLA 循环——浏览器按 ESM
- * 规范死锁（页面空白、零报错、模块图 pending；vue-host 生产页实挂）。
- * 本体闭包与门面同组后转发边消失（入口壳与真身同 chunk，符号直取）。
- * vite5-7（rollup）本就把静态边闭包并进同 chunk，归组是显式化而非行为变更。
- *
- * 20261001 补修轮追加两条（实测死锁修法）：
- * 1) preload-helper 独立成组：vite 的 __vitePreload 助手被 remoteEntry 与 TLA 协商门面
- *    共同静态依赖，rollup 会把它并入门面 chunk——remoteEntry 为取助手对门面形成静态边，
- *    门面顶层 await loadShare 又要等 remoteEntry 自己的 init() 注册共享作用域 →
- *    入口级 TLA 死环（MFU-003 于模块求值期抛出；5.3.2 起 remote-b 双版本场景实测）。
- *    manualChunks 归组不排斥共享模块，故助手必须显式独立成组。
- * 2) provider 门面（无 ?f=）与消费协商门面（?f=）分开成组：provider 加载不再连带触发
- *    另一消费条件的 loadShare，同步壳与 TLA 门面不混排（与 Vite 8 分组对齐）。
- */
-function facadeChunkOf(id: string): string | null {
-  if (id.includes('preload-helper')) return 'fulgurjs-preload-helper'
-  const bare = id.replace(/^\0/, '').split('?')[0]
-  if (bare === 'virtual:fulgurjs-runtime' || bare === 'virtual:fulgurjs-runtime-proxy') {
-    return RUNTIME_CHUNK_NAME
-  }
-  if (bare.startsWith('virtual:fulgurjs-shared:')) {
-    const body = bare.slice('virtual:fulgurjs-shared:'.length)
-    // 远程绑定门面（__remote__/<name>/<expose>）：按 remote 名一组
-    if (body.startsWith('__remote__/')) {
-      const remoteName = body.slice('__remote__/'.length).split('/')[0] || 'unknown'
-      return REMOTE_FACADE_CHUNK_NAME + '-' + remoteName.replace(/[^A-Za-z0-9_-]/g, '_')
-    }
-    const keyName = (key: string) => key.replace(/[^A-Za-z0-9_-]/g, '_') || 'unknown'
-    const shareKey = body.split('?')[0]
-    if (id.includes('?f=')) return 'fulgurjs-shared-' + keyName(shareKey)
-    return 'fulgurjs-provider-' + keyName(shareKey)
-  }
-  if (bare.startsWith('virtual:fulgurjs-shared-ns:') || bare.startsWith('virtual:fulgurjs-cjs-ns:')) {
-    const prefix = bare.startsWith('virtual:fulgurjs-shared-ns:')
-      ? 'virtual:fulgurjs-shared-ns:'
-      : 'virtual:fulgurjs-cjs-ns:'
-    const shareKey = bare.slice(prefix.length)
-    const keyName = shareKey.replace(/[^A-Za-z0-9_-]/g, '_') || 'unknown'
-    // CJS 垫片与物理包同组（fulgurjs-provider-<key>）：react-dom 等 CJS 本体内部存在
-    // require(<自身包>) 自引用（react-dom-client.production.js 实测），改写后「本体 →
-    // 垫片 → 本体」跨 chunk 即 TDZ（rollup const 级 interop：Cannot access '_' before
-    // initialization）。同 chunk 后自引用经提升安全解析。
-    if (bare.startsWith('virtual:fulgurjs-cjs-ns:')) return 'fulgurjs-provider-' + keyName
-    return 'fulgurjs-shared-' + keyName
-  }
-  return null
-}
-
-/**
- * 插件自身包内的模块（adapters/bridge-host 等）豁免用户 manualChunks 分组：
- * 它们静态 import 协商门面（TLA），若被用户组捕获、而该组又包含 shared 物理包
- * （vendor 全量 node_modules 是常见形态），即构成「门面(TLA) →[动态] provider →
- * [静态] vendor →[静态] 门面」的混合环，页面零报错死锁（20261001 mc-fn 场景实测）。
- * 显式归入内部组，不与用户 application 等业务模块合并。仅跳过用户分组仍可能被
- * 自动分包合进消费方；消费方再动态 import 统一入口时，TLA 转换会等待自身 chunk。
- */
-function isOwnPackageModule(id: string): boolean {
-  return id.includes('/node_modules/@fulgurjs/federation/')
-}
-
-/** 物理提供包目录 → provider 组（整包与 provider 门面/CJS 垫片同 chunk；TDZ/自引用安全） */
-function providerChunkOf(id: string, roots: Array<{ root: string; shareKey: string }>): string | undefined {
-  if (roots.length === 0) return undefined
-  const clean = id.replace(/^\0/, '').split('?')[0]
-  const provider = roots.find((p) => clean.startsWith(p.root))
-  if (!provider) return undefined
-  return 'fulgurjs-provider-' + (provider.shareKey.replace(/[^A-Za-z0-9_-]/g, '_') || 'unknown')
-}
-
-/**
- * providerChunkOf 的闭包扩展形态（MC-FIX-2C，2026-10-04）：把 shared 本体的**完整静态
- * 闭包**（@vue/* 编译器层、entities 等 rsc 依赖）一并划入 provider 组。
- *
- * 背景：仅按包目录前缀归组时，本体闭包里的第三方模块（如 @vue/compiler-dom 依赖的
- * entities）会被 rollup 按共同消费方指纹并入用户 vendor 大组——provider chunk 因此
- * 长出指向用户组的静态边，而用户组里的依赖（ant-design-vue）又静态依赖 provider
- * chunk（本地 vue），形成跨 chunk 模块级环；环上求值顺序由入口导入序决定，一旦
- * provider chunk 先入环，其函数被用户组顶层调用时 const 绑定仍在 TDZ
- * （MES admin manualChunks 实测：Cannot access 'q' before initialization）。
- * 闭包整体并入后 provider chunk 成为叶子（零指向用户组的静态边），环被彻底移除。
- *
- * 成组期运行：manualChunks 函数的第二个参数携带 getModuleInfo，BFS 静态 importedIds，
- * 跳过插件虚拟模块（facadeChunkOf 另行归组）与其他 shareKey 的 provider 根（各自成组）。
- * 结果按模块 id 记忆化，每轮 build 在 buildStart 重置。
- */
-interface ChunkingMeta {
-  getModuleInfo?: (id: string) => { importedIds: readonly string[] } | null
-}
-interface ProviderClosureState {
-  cache: Map<string, string | undefined>
-  built: boolean
-}
-
-function providerChunkOfWithClosure(
-  id: string,
-  roots: Array<{ root: string; shareKey: string; entryId?: string }>,
-  closure: ProviderClosureState,
-  meta?: unknown,
-  seeds: string[] = [],
-): string | undefined {
-  if (roots.length === 0) return undefined
-  const clean = id.replace(/^\0/, '').split('?')[0]
-  const direct = providerChunkOf(clean, roots)
-  if (direct) return direct
-  const getModuleInfo = (meta as ChunkingMeta | undefined)?.getModuleInfo
-  if (!getModuleInfo) return undefined
-  if (!closure.built) {
-    // 首次调用：从各 provider 的入口模块 BFS 收集完整静态闭包
-    closure.built = true
-    debugLog('facade', { stage: 'provider-closure', seeds: seeds.length, hasGetModuleInfo: typeof getModuleInfo === 'function' })
-    const visited = new Set<string>()
-    const queue: Array<{ id: string; name: string }> = []
-    const nameOf = (p: { shareKey: string }) => 'fulgurjs-provider-' + (p.shareKey.replace(/[^A-Za-z0-9_-]/g, '_') || 'unknown')
-    for (const seed of seeds) {
-      const owner = roots.find((p) => seed.replace(/^\0/, '').split('?')[0].startsWith(p.root))
-      if (!owner) continue
-      visited.add(seed)
-      queue.push({ id: seed, name: nameOf(owner) })
-    }
-    for (const p of roots) {
-      if (!p.entryId || visited.has(p.entryId)) continue
-      visited.add(p.entryId)
-      queue.push({ id: p.entryId, name: nameOf(p) })
-    }
-    while (queue.length > 0) {
-      const { id: cur, name } = queue.shift()!
-      let info: { importedIds: readonly string[] } | null = null
-      try {
-        info = getModuleInfo(cur)
-      } catch {
-        info = null
-      }
-      for (const dep of info?.importedIds ?? []) {
-        const depClean = dep.replace(/^\0/, '').split('?')[0]
-        if (depClean.startsWith('virtual:fulgurjs-')) continue // 插件虚拟模块另行归组
-        if (visited.has(depClean)) continue
-        const directDep = providerChunkOf(depClean, roots)
-        if (directDep && directDep !== name) { visited.add(depClean); continue } // 其他 shareKey 的本体根
-        visited.add(depClean)
-        closure.cache.set(depClean, name)
-        queue.push({ id: depClean, name })
-      }
-    }
-    debugLog('facade', { stage: 'provider-closure-done', captured: closure.cache.size, sample: [...closure.cache.keys()].slice(0, 8).map((k) => k.slice(-60)) })
-  }
-  return closure.cache.get(clean)
-}
 
 /**
  * V8-SYNC-FACADE：同步门面的本体导入目标解析（裸包名 → 绝对 id）。
@@ -306,8 +140,8 @@ async function resolveSharedImportTarget(
 
 export function federation(options: FederationOptions): Plugin[] {
   const enumerateCjsExports = createCjsExportEnumerator()
-  let remoteSchemaPromise: Promise<string> | null = null
-  const providerClosure: ProviderClosureState = { cache: new Map(), built: false }
+  const devServer = createDevServerController()
+  const providerClosure = createProviderClosureState()
   const state: {
     normalized?: NormalizedOptions
     command: 'serve' | 'build'
@@ -330,7 +164,7 @@ export function federation(options: FederationOptions): Plugin[] {
     /** Vite 8（rolldown）生产构建：使用原生 codeSplitting 分组隔离提供/协商/CJS 模块 */
     rolldownBuild: boolean
     /** Vite 8：本地提供包的物理目录（providerRoots 归组用，buildStart 填充） */
-    providerRoots: Array<{ root: string; shareKey: string; entryId?: string }>
+    providerRoots: ProviderRoot[]
     /** MC-FIX-2C：provider 入口模块 id（Node 解析的 CJS 链 + Vite 解析的 ESM 链都作 BFS 种子） */
     providerEntrySeeds: string[]
     /** WP1：已被本插件改写过的模块 id（含 query 与 clean 两种形态）。这些模块后续再出现
@@ -359,48 +193,19 @@ export function federation(options: FederationOptions): Plugin[] {
     state.transformedModules.add(id.split('?')[0])
   }
 
-  // dev 类型生成只依赖源码/配置，不依赖 dev server 就绪。配置解析阶段就启动，
-  // 避免编译子进程排到 Vite 启动的同步工作之后（实测会白等数秒）。
-  let earlyTypesServer: DevTypesServer | null = null
-  let earlyTypesKey = ''
-  let earlyTypesLease: ReturnType<typeof setTimeout> | null = null
-  let stopServingTypes: (() => void) | null = null
-  const clearTypesLease = (): void => { if (earlyTypesLease) clearTimeout(earlyTypesLease); earlyTypesLease = null }
-  const stopEarlyTypes = (): void => {
-    clearTypesLease()
-    stopServingTypes?.()
-    stopServingTypes = null
-    earlyTypesServer?.dispose()
-    earlyTypesServer = null
-    earlyTypesKey = ''
-  }
-  const prepareTypes = (normalized: NormalizedOptions): DevTypesServer => {
-    const key = JSON.stringify([normalized.root, normalized.pluginVersion, normalized.dts,
-      normalized.exposes.filter(expose => !expose.internal).map(({ name, import: entry }) => [name, entry])])
-    if (earlyTypesServer && key !== earlyTypesKey) stopEarlyTypes()
-    if (!earlyTypesServer) {
-      earlyTypesKey = key
-      const owned = earlyTypesServer = createDevTypesServer(normalized)
-      // 配置解析失败时可能根本到不了configureServer。预取有界，不能让API调用者
-      // 捕获其他插件的配置异常后，仍永久持有本插件的编译子进程。
-      earlyTypesLease = setTimeout(() => { if (earlyTypesServer === owned) stopEarlyTypes() }, 60000)
-      earlyTypesLease.unref?.()
-    }
-    return earlyTypesServer
-  }
   const typesPreparation: Plugin = {
     name: 'fulgurjs:types-prepare',
     enforce: 'pre',
     config: {
       order: 'pre',
       handler(userConfig, env) {
-        if (env.command !== 'serve' || env.isPreview) { stopEarlyTypes(); return }
+        if (env.command !== 'serve' || env.isPreview) { devServer.stopEarlyTypes(); return }
         const normalized = normalizeOptions(options, path.resolve(userConfig.root ?? process.cwd()), env.command)
-        if (normalized.exposes.length && normalized.dts) prepareTypes(normalized)
-        else stopEarlyTypes()
+        if (normalized.exposes.length && normalized.dts) devServer.prepareTypes(normalized)
+        else devServer.stopEarlyTypes()
       },
     },
-    closeBundle() { stopEarlyTypes() },
+    closeBundle() { devServer.stopEarlyTypes() },
   }
 
   const pre: Plugin = {
@@ -415,9 +220,9 @@ export function federation(options: FederationOptions): Plugin[] {
       // 在此启动可让编译子进程与 Vite 其余启动工作并行，而不是等服务器就绪后才开始。
       // preview 不提供 dev 类型端点，不能只为了预演产物启动编译子进程。
       if (env.command === 'serve' && !env.isPreview && normalized.exposes.length > 0 && normalized.dts) {
-        prepareTypes(normalized)
+        devServer.prepareTypes(normalized)
       } else {
-        stopEarlyTypes()
+        devServer.stopEarlyTypes()
       }
       // Vite 8（rolldown）生产构建：启用原生 codeSplitting 保护组（outputOptions 钩子）
       state.rolldownBuild = env.command === 'build' && Number((readInstalledVersion(root, 'vite') ?? '0').split('.')[0]) >= 8
@@ -560,205 +365,9 @@ export function federation(options: FederationOptions): Plugin[] {
         // 管线（实测 vite 6/8 均忽略），钩子级 order:'post' 又会排到 vite:build-import-analysis
         // 之后，解析期改道是唯一与注册顺序无关的兜底位置。
 
-        // D6：双向宿主（devSharedSelf）build 下的门面动态化 + manualChunks 包装注入——
-        // 门面/运行时虚拟模块隔离进插件专属 chunk，防用户强制分组与门面静态边互锁成环
-        // （见 facadeChunkOf 注）。纯 remote（remotes 为空）不启用，产物行为保持 2.0.0（硬约束）。
-        // BI-FIX-3（20261022 DEMES5.5 迁移轮）：包装注入条件从「devSharedSelf 且用户已有
-        // manualChunks」放宽为「凡有 remotes 的应用」——preload-helper 独立成组是防
-        // 「TLA 门面 ⇄ provider chunk」初始化环的关键；用户未配置 manualChunks 时 rollup
-        // 自由归组会把助手提升进某个 provider chunk（BPM prod 实测：helper 落入
-        // provider-pinia，入口与门面为取助手对 provider 形成静态边 → TDZ
-        // "Cannot access 'e' before initialization"）。包装对非插件模块返回
-        // undefined（交还 rollup 自动分包）/用户函数，不改变既有分包行为。
-        if (normalized.remotes.length > 0 && normalized.devSharedSelf) {
-          state.facadeDynamic = true
-        }
-        if (normalized.remotes.length > 0 && (normalized.devSharedSelf || normalized.exposes.length > 0)) {
-          const userMc = (userConfig.build?.rollupOptions?.output as { manualChunks?: unknown } | undefined)?.manualChunks
-          debugLog('facade', {
-            stage: 'config',
-            facadeDynamic: true,
-            manualChunks: Array.isArray(userConfig.build?.rollupOptions?.output) ? 'array' : typeof userMc,
-          })
-          const userOutput = userConfig.build?.rollupOptions?.output
-          if (Array.isArray(userOutput)) {
-            console.warn(
-              formatFulgurjsDiagnostic({
-                code: 'BLD-006',
-                symptom: 'build.rollupOptions.output 是数组，fulgurjs 无法自动注入共享门面 chunk 防护',
-                cause: 'devSharedSelf 门面化 + manualChunks 强制分组可能形成 chunk 循环依赖（运行时 TypeError：协商函数未初始化）',
-                fix: `在每个 output 项的 manualChunks 最前面加分支：if (id.startsWith('virtual:fulgurjs-')) return 'fulgurjs-shared-facades'`,
-              }),
-            )
-          } else {
-            const userManualChunks = userOutput?.manualChunks
-            if (typeof userManualChunks === 'function') {
-              const userFn = userManualChunks
-              const wrapped = (id: string, meta: unknown) => {
-                const facade = facadeChunkOf(id)
-                if (facade) return facade
-                if (isOwnPackageModule(id)) return 'fulgurjs-internal'
-                // MC-FIX-2：shared 本体闭包优先于用户分组（与 5.2.1 函数形式一致）——
-                // 用户把共享包与它的消费方（如 vue + vue-router）分进同组时，fallback
-                // 动态边落回消费方所在 chunk，与「消费方 →静态→ TLA 门面」构成自等待环
-                return providerChunkOfWithClosure(id, state.providerRoots, providerClosure, meta, state.providerEntrySeeds) ?? userFn(id, meta as never)
-              }
-              const extraBuild = ((extra as any).build ??= {})
-              extraBuild.rollupOptions = { ...(extraBuild.rollupOptions ?? {}), output: { manualChunks: wrapped } }
-            } else if (userManualChunks && typeof userManualChunks === 'object') {
-              // 对象形式：specifier → 模块 id 的解析要等 buildStart（rollup 上下文可用），
-              // 这里只登记待解析清单；包装函数运行时（归组期，晚于 buildStart）查表
-              state.manualChunkSpecsPending = Object.entries(userManualChunks as Record<string, string[]>).flatMap(
-                ([group, specs]) => specs.map((s) => [group, s] as [string, string]),
-              )
-              const wrapped = (id: string, meta?: unknown): string | undefined => {
-                const facade = facadeChunkOf(id)
-                if (facade) return facade
-                if (isOwnPackageModule(id)) return 'fulgurjs-internal'
-                // MC-FIX-2：同函数形式——shared 本体闭包优先于用户分组（防自等待环）
-                return providerChunkOfWithClosure(id, state.providerRoots, providerClosure, meta, state.providerEntrySeeds)
-                  ?? state.manualChunkGroups.get(id.split('?')[0])
-                  ?? state.manualChunkGroups.get(id)
-              }
-              const extraBuild = ((extra as any).build ??= {})
-              extraBuild.rollupOptions = { ...(extraBuild.rollupOptions ?? {}), output: { manualChunks: wrapped } }
-            } else if (userManualChunks === undefined) {
-              // 未配置 manualChunks：仍注入插件分组包装（facadeChunkOf 含 preload-helper
-              // 独立成组），非插件模块返回 undefined 交还 rollup 自动分包（BI-FIX-3）
-              const extraBuild = ((extra as any).build ??= {})
-              extraBuild.rollupOptions = { ...(extraBuild.rollupOptions ?? {}), output: { manualChunks: (id: string, meta?: unknown) => {
-                const facade = facadeChunkOf(id)
-                if (facade) return facade
-                if (isOwnPackageModule(id)) return 'fulgurjs-internal'
-                return providerChunkOfWithClosure(id, state.providerRoots, providerClosure, meta, state.providerEntrySeeds)
-              } } }
-            }
-          }
-        }
       }
 
-      // 5.2.1：宿主（remotes>0）通用隔离——运行时与共享门面进插件专属 chunk。
-      // 实证（MES admin + vite-plugin-top-level-await@1.6.0 + rollup 默认归组）：运行时
-      // 代码被并入巨型 vendor chunk 后，该插件对含动态 import 的 chunk 全量走 swc 变换，
-      // 对联邦运行时的压缩产物 printSync 必崩（missing field type / invalid type null，
-      // swc 1.13/1.15 同崩）。隔离后 TLA 插件只需处理小型门面 chunk（既有通过路径），
-      // vendor chunk 回到无联邦时的形状。用户已有 manualChunks 时包装复用（同 devSharedSelf）。
-      if (normalized.remotes.length > 0 && !state.facadeDynamic) {
-        const userOutput = userConfig.build?.rollupOptions?.output as
-          | { manualChunks?: unknown }
-          | Array<{ manualChunks?: unknown }>
-          | undefined
-        const wrap = (userFn?: (id: string, meta: unknown) => string | undefined) =>
-          (id: string, meta: unknown) => {
-            const facade = facadeChunkOf(id)
-            if (facade) return facade
-            if (isOwnPackageModule(id)) return 'fulgurjs-internal'
-            return providerChunkOfWithClosure(id, state.providerRoots, providerClosure, meta, state.providerEntrySeeds) ?? userFn?.(id, meta)
-          }
-        const extraBuild = ((extra as any).build ??= {})
-        if (Array.isArray(userOutput)) {
-          console.warn(
-            formatFulgurjsDiagnostic({
-              code: 'BLD-006',
-              symptom: 'build.rollupOptions.output 是数组，fulgurjs 无法自动注入运行时 chunk 隔离',
-              cause: '运行时代码可能被归组进大型 vendor chunk，与按 chunk 全量做 swc 变换的插件（如 vite-plugin-top-level-await）不兼容',
-              fix: "在每个 output 项的 manualChunks 最前面加分支：if (id.startsWith('virtual:fulgurjs-')) return 'fulgurjs-runtime'",
-            }),
-          )
-        } else {
-          const userManualChunks = userOutput?.manualChunks
-          if (typeof userManualChunks === 'function') {
-            const extraBuild2 = ((extra as any).build ??= {})
-            extraBuild2.rollupOptions = { ...(extraBuild2.rollupOptions ?? {}), output: { manualChunks: wrap(userManualChunks as never) } }
-          } else if (userManualChunks && typeof userManualChunks === 'object') {
-            // 对象形式（jeecg 系工程常用）：包装为等价函数——插件专属 chunk 判定优先，
-            // 其余按「绝对路径包含 /node_modules/<spec 前缀>」匹配回原组名（对象形式的
-            // 常见用法是把 npm 包指到命名组；列出的都是包名，路径前缀匹配语义一致）。
-            const groups = Object.entries(userManualChunks as Record<string, string[]>).flatMap(
-              ([group, specs]) => (Array.isArray(specs) ? specs : []).map((spec) => ({ group, spec })),
-            )
-            const groupOf = (id: string): string | undefined => {
-              for (const { group, spec } of groups) {
-                const marker = `/node_modules/${spec.startsWith('@') ? spec : spec.split('/')[0]}/`
-                if (id.includes(marker)) return group
-              }
-              return undefined
-            }
-            const extraBuild2 = ((extra as any).build ??= {})
-            extraBuild2.rollupOptions = {
-              ...(extraBuild2.rollupOptions ?? {}),
-              output: {
-                manualChunks: (id: string, meta: unknown) => {
-                  const facade = facadeChunkOf(id)
-                  if (facade) return facade
-                  if (isOwnPackageModule(id)) return 'fulgurjs-internal'
-                  // MC-FIX-2（2026-10-04）：对象形式此前漏掉 providerChunkOf（函数形式有）——
-                  // MES admin 的 vue-vendor 组同时吃进真实 vue 与被改写的 vue-router，
-                  // 与协商门面的 fallback 动态边互为等待，页面零报错死锁。shared 本体
-                  // 闭包优先归入 fulgurjs-provider-* 组，斩断该环（与函数形式语义对齐）。
-                  return providerChunkOfWithClosure(id, state.providerRoots, providerClosure, meta, state.providerEntrySeeds) ?? groupOf(id)
-                },
-              },
-            }
-          } else {
-            const extraBuild2 = ((extra as any).build ??= {})
-            extraBuild2.rollupOptions = { ...(extraBuild2.rollupOptions ?? {}), output: { manualChunks: wrap() } }
-          }
-        }
-      }
-
-      // 5.3.0：远程（exposes>0）build 的 react-dom chunk 隔离。桥接契约在 mount 时动态
-      // import('react-dom/client')；rollup 可能把该动态目标与独立入口（main 静态 import
-      // react-dom/client）合并进同一个 chunk——经容器加载 expose 会连带执行独立入口的
-      // createRoot(document.getElementById(...)) → React #299（容器不存在，桥接轮实测）。
-      // 把 react-dom 包隔离进专属 chunk，动态导入目标不再落在独立入口 chunk 上。
-      // 与上方宿主隔离组合（宿主规则优先）；用户 manualChunks 优先于本规则（用户把
-      // react-dom 显式分组进独立组同样达成隔离）。
-      if (normalized.exposes.length > 0) {
-        const userOutput3 = userConfig.build?.rollupOptions?.output as
-          | { manualChunks?: unknown }
-          | Array<{ manualChunks?: unknown }>
-          | undefined
-        const reactDomChunkOf = (id: string): string | undefined =>
-          /[\\/]node_modules[\\/]react-dom[\\/]/.test(id.split('?')[0]) ? 'fulgurjs-provider-react-dom' : undefined
-        if (Array.isArray(userOutput3)) {
-          console.warn(
-            formatFulgurjsDiagnostic({
-              code: 'BLD-006',
-              symptom: 'build.rollupOptions.output 是数组，fulgurjs 无法自动注入远程 react-dom chunk 隔离',
-              cause: 'expose 内动态 import("react-dom/client") 的目标可能被合并进独立入口 chunk，容器加载 expose 时连带执行入口引导代码（React #299：目标容器不存在）',
-              fix: "在每个 output 项的 manualChunks 最前面加分支：if (/[/\\\\]node_modules[/\\\\]react-dom[/\\\\]/.test(id)) return 'fulgurjs-remote-react-dom'",
-            }),
-          )
-        } else {
-          const extraBuild3 = ((extra as any).build ??= {})
-          const previousOutput = (extraBuild3.rollupOptions as { output?: { manualChunks?: unknown } } | undefined)?.output
-          const previousMc = previousOutput?.manualChunks as ((id: string, meta: unknown) => string | undefined) | undefined
-          const userManualChunks3 = userOutput3?.manualChunks
-          const userFn3 =
-            typeof userManualChunks3 === 'function'
-              ? (userManualChunks3 as (id: string, meta: unknown) => string | undefined)
-              : undefined
-          const combined = (id: string, meta: unknown): string | undefined => {
-            if (isOwnPackageModule(id)) return facadeChunkOf(id) ?? reactDomChunkOf(id) ?? 'fulgurjs-internal'
-            const prev = previousMc?.(id, meta)
-            if (prev !== undefined) return prev
-            // MC-FIX-2：shared 本体闭包先于用户分组（纯 remote 的 previousMc 不含 5.2.1
-            // 包装；用户把共享包与其消费方同组同样会构造 fallback 自等待环）
-            const provider = providerChunkOfWithClosure(id, state.providerRoots, providerClosure, meta, state.providerEntrySeeds)
-            if (provider) return provider
-            const user = userFn3?.(id, meta)
-            if (user !== undefined) return user
-            // V8-FIX：shared 本体闭包与门面同组（破 rolldown chunk 级 TLA 循环）；
-            // react-dom 本体属 react-dom 闭包 → 归 fulgurjs-shared-react-dom 组，
-            // 同时满足 5.3.0 的 react-dom chunk 隔离（不再落入独立入口 chunk）
-            const facade = facadeChunkOf(id)
-            if (facade) return facade
-            return reactDomChunkOf(id)
-          }
-          extraBuild3.rollupOptions = { ...(extraBuild3.rollupOptions ?? {}), output: { manualChunks: combined } }
-        }
-      }
+      configureBuildManualChunks(userConfig, env.command, normalized, state, providerClosure, extra)
 
       for (const w of normalized.warnings) console.warn(`[fulgurjs] ${w}`)
       return extra
@@ -930,10 +539,7 @@ export function federation(options: FederationOptions): Plugin[] {
       if (clean === 'virtual:fulgurjs-remote-schema' && state.normalized) {
         // D.2 Tier2：remote exposes 清单（dev 实测探针产出；build 诚实降级为空）
         if (state.command === 'build') return genEmptyRemoteSchemaModule()
-        remoteSchemaPromise ??= probeRemotesAndBuildSchema(state.normalized).then(
-          genRemoteSchemaModule,
-        )
-        return remoteSchemaPromise
+        return devServer.loadRemoteSchema(state.normalized)
       }
       if (clean === 'virtual:fulgurjs-remote-entry' && state.normalized) {
         return genBuildRemoteEntry(state.normalized, state.exposeAbsPaths)
@@ -1280,78 +886,7 @@ export function federation(options: FederationOptions): Plugin[] {
     },
 
     outputOptions(output) {
-      if (!state.rolldownBuild) return null
-      // 不把 await loadShare 的消费门面和它动态加载的提供模块放进同一 chunk。
-      // Rolldown 的递归捕获会重新合并这两类模块，故保护组只捕获明确命中的模块。
-      const protectedChunk = (id: string): string | undefined => {
-        if (id.includes('preload-helper')) return 'fulgurjs-preload-helper'
-        // 插件自身包模块（适配器等，静态 import TLA 门面）单独成组：不被用户
-        // codeSplitting/advancedChunks 组捕获，避免与 shared 物理包同组构成混合环
-        if (isOwnPackageModule(id)) return 'fulgurjs-internal'
-        const clean = id.replace(/^\0/, '').split('?')[0]
-        const keyName = (key: string) => key.replace(/[^A-Za-z0-9_-]/g, '_') || 'unknown'
-        if (clean.startsWith(SHARED_FACADE_PREFIX) && !id.includes('?f=')) {
-          return 'fulgurjs-provider-' + keyName(clean.slice(SHARED_FACADE_PREFIX.length))
-        }
-        if (clean.startsWith('virtual:fulgurjs-cjs-ns:')) {
-          return 'fulgurjs-cjs-' + keyName(clean.slice('virtual:fulgurjs-cjs-ns:'.length))
-        }
-        const provider = state.providerRoots.find((p) => clean.startsWith(p.root))
-        if (provider) return 'fulgurjs-provider-' + keyName(provider.shareKey)
-        return facadeChunkOf(id) ?? undefined
-      }
-      // 保留用户的 codeSplitting / advancedChunks 与 manualChunks 配置。
-      const native = output as typeof output & {
-        codeSplitting?: boolean | { groups?: Array<{ priority?: number; [key: string]: unknown }>; [key: string]: unknown }
-        advancedChunks?: { groups?: Array<{ priority?: number; [key: string]: unknown }>; [key: string]: unknown }
-        strictExecutionOrder?: boolean
-      }
-      if (native.codeSplitting === false || output.inlineDynamicImports || output.preserveModules) {
-        this.error('[fulgurjs] Vite 8 联邦构建需要独立的共享提供模块与协商模块。请移除 codeSplitting: false、inlineDynamicImports: true 或 preserveModules: true 后重建。')
-      }
-      const splitting = typeof native.codeSplitting === 'object' ? native.codeSplitting : native.advancedChunks ?? {}
-      const groups = splitting.groups ?? []
-      const userGroups: Array<Record<string, unknown>> = [...groups]
-      // rolldown 原生规则：codeSplitting 与 manualChunks 并存时忽略 manualChunks——这里
-      // 主动把 manualChunks 迁入同一分组表（同 rolldown 自身对单独 manualChunks 的迁移形态：
-      // name(id, ctx) 透传 ctx.getModuleInfo），语义不丢失。
-      if (output.manualChunks && !splitting.groups) {
-        const manual = output.manualChunks
-        if (typeof manual === 'function') {
-          // name 返回 null/undefined = 本组不捕获该模块，等价 rollup manualChunks 返回 void；
-          // 受保护模块由更高优先级的保护组先捕获，这里再挡一层防御性排除。
-          userGroups.push({
-            name: (id: string, ctx: { getModuleInfo: (id: string) => unknown }) =>
-              protectedChunk(id) || isOwnPackageModule(id) ? null : (manual(id, { getModuleInfo: ctx.getModuleInfo } as never) ?? null),
-          })
-        } else {
-          // 对象形式：bare 包按包目录整目录捕获（含 pnpm 嵌套布局），相对/绝对 specifier 按
-          // 精确 id 匹配（rollup 对象形式的 specifier 走完整解析，此处为保守近似）
-          for (const [name, specs] of Object.entries(manual as Record<string, string[]>)) {
-            userGroups.push({
-              name,
-              test: (id: string) => !protectedChunk(id) && !isOwnPackageModule(id) && specs.some((spec) =>
-                id.includes('/node_modules/' + spec + '/') || id === spec,
-              ),
-            })
-          }
-        }
-      }
-      const priority = Math.max(0, ...groups.map((g) => g.priority ?? 0)) + 1
-      return {
-        ...output,
-        manualChunks: undefined,
-        advancedChunks: undefined,
-        strictExecutionOrder: true,
-        codeSplitting: {
-          ...splitting,
-          groups: [{
-            name: (id: string) => protectedChunk(id)!, test: (id: string) => protectedChunk(id) !== undefined,
-            priority, minSize: 0, minShareCount: 1, maxSize: Infinity,
-            includeDependenciesRecursively: false,
-          }, ...userGroups],
-        },
-      } as typeof output
+      return configureRolldownOutputOptions(output, state, (msg) => this.error(msg))
     },
 
     // V8-ASYNC-FIX：rolldown（vite 8）在「TLA 协商门面 × 用户代码循环依赖」形态下，
@@ -1372,379 +907,12 @@ export function federation(options: FederationOptions): Plugin[] {
     generateBundle: {
       order: 'post',
       async handler(_opts, bundle) {
-        const n = state.normalized
-        // BLD-007：fulgurjs-provider-* chunk 静态环拦截（消费方/提供方通用）。
-        // 多个 shared 键的本地副本闭包交错时（如 ant-design-vue 与 element-plus 的公共
-        // 传递依赖），manualChunks 归组无法在分块期完整预知交错关系，产物会出现
-        // provider chunk 互为静态依赖的环；浏览器按某种求值序加载即
-        // undefined/TDZ（实测 TypeError: Cannot read properties of undefined），且完全
-        // 无 pageerror 级线索。构建期确定性拦截并给出改法，优于交付一个运行期随机
-        // 崩溃的产物。
-        if (state.command === 'build' && n) {
-          const providerGraph = new Map<string, string[]>()
-          for (const [fileName, item] of Object.entries(bundle)) {
-            if (item.type !== 'chunk' || !fileName.includes('fulgurjs-provider-')) continue
-            const edges = [...(item.imports ?? [])].filter((imp) => imp.includes('fulgurjs-provider-') && imp !== fileName)
-            if (edges.length > 0) providerGraph.set(fileName, edges)
-          }
-          const visitState = new Map<string, 0 | 1 | 2>()
-          const visitPath: string[] = []
-          let providerCycle: string[] | null = null
-          const detectCycle = (node: string): void => {
-            if (providerCycle) return
-            const mark = visitState.get(node) ?? 0
-            if (mark === 1) {
-              providerCycle = [...visitPath.slice(visitPath.indexOf(node)), node]
-              return
-            }
-            if (mark === 2) return
-            visitState.set(node, 1)
-            visitPath.push(node)
-            for (const next of providerGraph.get(node) ?? []) detectCycle(next)
-            visitPath.pop()
-            visitState.set(node, 2)
-          }
-          for (const node of providerGraph.keys()) {
-            detectCycle(node)
-            if (providerCycle) break
-          }
-          if (providerCycle) {
-            const ring = (providerCycle as string[]).map((f) => f.split('/').pop()).join(' → ')
-            this.error(formatFulgurjsDiagnostic({
-              code: 'BLD-007',
-              symptom: `共享 provider chunk 之间存在静态依赖环：${ring}。`,
-              cause: '多个 shared 键的本地副本闭包在分块期交错，公共传递依赖被首占归组进其中一个 provider chunk，另一个 provider chunk 反向静态依赖它，形成环。此类产物在浏览器按特定求值序加载时报 undefined/TDZ（如 TypeError: Cannot read properties of undefined），没有对应的 pageerror 级线索。',
-              fix: '把环上的其中一个 shared 键改为消费方本地依赖：从双方 federation({ shared }) 移除该键，消费方直接安装并在应用上注册（模板标签按消费方全局注册表解析，语义不变；仅失去该库的跨应用实例收敛——UI 组件库通常不需要）。或减少共享键使闭包不再交错。改完后重新构建。',
-            }))
-          }
-        }
-        if (state.command !== 'build' || !n || n.exposes.length === 0 || !n.manifest) return
-
-        // Vite 在 post 阶段补齐 importedCss；样式也可能归属静态依赖 chunk，而非 expose facade。
-        const collectStaticCss = (entryFile: string): string[] => {
-          const visited = new Set<string>()
-          const cssFiles = new Set<string>()
-          const visit = (fileName: string) => {
-            if (visited.has(fileName)) return
-            visited.add(fileName)
-            const chunk = bundle[fileName]
-            if (!chunk || chunk.type !== 'chunk') return
-            const viteMeta = (chunk as unknown as { viteMetadata?: { importedCss?: Set<string> } }).viteMetadata
-            for (const css of viteMeta?.importedCss ?? []) cssFiles.add(css)
-            for (const importedFile of chunk.imports) visit(importedFile)
-          }
-          visit(entryFile)
-          return [...cssFiles]
-        }
-
-        const facadeToChunk: Record<string, { file: string; css: string[] }> = {}
-        for (const [fileName, chunk] of Object.entries(bundle)) {
-          if (chunk.type !== 'chunk') continue
-          const facade = chunk.facadeModuleId?.split('?')[0]
-          if (facade) {
-            facadeToChunk[facade] = {
-              file: fileName,
-              css: collectStaticCss(fileName),
-            }
-          }
-        }
-        // rolldown（vite 8）分块兜底：expose 模块被并入其他 chunk（无独立 facadeModuleId，
-        // 如 expose 目标同时被应用自身静态引用）时，按 chunk.modules 索引反查所在 chunk。
-        // rollup（vite 5-7）恒有 facadeModuleId，此索引零命中。
-        const moduleToChunk = new Map<string, string>()
-        for (const [fileName, chunk] of Object.entries(bundle)) {
-          if (chunk.type !== 'chunk') continue
-          for (const moduleId of Object.keys((chunk as { modules?: Record<string, unknown> }).modules ?? {})) {
-            if (!moduleToChunk.has(moduleId)) moduleToChunk.set(moduleId, fileName)
-          }
-        }
-        for (const e of n.exposes) {
-          const abs = state.exposeAbsPaths[e.import]
-          const hit = abs ? facadeToChunk[abs] : undefined
-          if (hit) {
-            state.exposeFiles[e.name] = hit
-            continue
-          }
-          const merged = abs ? moduleToChunk.get(abs) : undefined
-          if (merged) {
-            state.exposeFiles[e.name] = { file: merged, css: collectStaticCss(merged) }
-          }
-        }
-        const entryChunkName = Object.keys(bundle).find((k) => bundle[k].type === 'chunk' && k === n.filename)
-        // 失败重试穿透（prod）：浏览器 module map 缓存 import 失败（同 URL 再 import 直接
-        // 拒绝、零网络请求）。rollup 把 expose loader 重写为字面量 import('./assets/x.js')，
-        // 此处在产物层把每个字面量 import 改写为 __fgR(url)——helper 自持 per-URL 状态机
-        // 并返回模块 Promise：成功永远复用同一 URL（身份/单例保持），失败后的下一次调用
-        // 才变更 URL（fulgurjs_retry=N）穿透失败缓存。注意 __fgR 返回的是模块 Promise 而
-        // 非 URL 字符串——不能再包一层 import()（5.1.1 回归：import(Promise) →
-        // "[object Promise]" 解析失败，全框架 prod 挂）。
-        const entryChunk = entryChunkName ? bundle[entryChunkName] : undefined
-        // rolldown（vite 8）以反引号渲染字面量 import，rollup 用单/双引号——三种引号都包装
-        if (entryChunk && entryChunk.type === 'chunk' && /import\((['"`])[^'"`)]+\1\)/.test(entryChunk.code)) {
-          const helper = genProdRetryHelper()
-          entryChunk.code = entryChunk.code.replace(
-            /import\((['"`])([^'"`)]+)\1\)/g,
-            (_m, q: string, u: string) => `__fgR(${q}${u}${q})`,
-          )
-          // rolldown 专属：expose loader 的 __vite__mapDeps 依赖预载过滤为仅 CSS。
-          // vite8 的 <link rel=modulepreload> 会把 JS 依赖写入模块图——网络失败被浏览器
-          // 负缓存后，__fgR 只变换入口 URL 无法恢复依赖 URL（实测：解除阻断后 loader
-          // retry=2 返回 200，而依赖 chunk 零请求、Promise 永不落定）。去掉 JS 预载后
-          // 依赖改由模块图按需拉取（首载多一跳串行），CSS 预载保留（B-17 样式注入语义）。
-          // rollup（vite 5–7）无此现象，保持原生预载不动。
-          if (state.rolldownBuild) {
-            const depsArrayMatch = /__vite__mapDeps=\(i,m=__vite__mapDeps,d=\(m\.f\|\|\(m\.f=(\[[^\]]*\])\)\)\)=>/.exec(entryChunk.code)
-            if (depsArrayMatch) {
-              try {
-                const deps: string[] = JSON.parse(depsArrayMatch[1].replace(/`/g, '"').replace(/'/g, '"'))
-                const cssOnly = new Set(deps.map((d, i) => (/\.(css|scss|less)$/.test(d) ? i : -1)).filter((i) => i >= 0))
-                entryChunk.code = entryChunk.code.replace(/__vite__mapDeps\(\[([\d,\s]*)\]\)/g, (m, list: string) => {
-                  const kept = list.split(',').map((x) => x.trim()).filter(Boolean).map(Number).filter((i) => cssOnly.has(i))
-                  return `__vite__mapDeps([${kept.join(',')}])`
-                })
-                debugLog('manifest', { stage: 'generateBundle', mapDepsCssOnly: true, kept: cssOnly.size, total: deps.length })
-              } catch {
-                // deps 数组解析失败（产物形态变化）：保持原生预载，行为退回重试仅变换入口 URL
-              }
-            }
-          }
-          entryChunk.code = `${helper}\n${entryChunk.code}`
-          debugLog('manifest', { stage: 'generateBundle', retryBust: 'remoteEntry loaders wrapped' })
-        }
-        // 合成 remoteEntry 的预载助手自持（20261022 BI-FIX-2）：rollup 可能把 vite 的
-        // __vitePreload 助手提升到某个共享 provider chunk（provider-pinia 实测），入口为取
-        // 助手而静态导入该 chunk → provider 链（含 TLA 共享门面）在入口求值期被迫先行完成，
-        // 助手绑定出现 TDZ（"Cannot access 'e'/'__vitePreload' before initialization"，
-        // BPM prod 实测，expose 闭包越大越易触发）。联邦 manifest 自管 expose 的 CSS/JS
-        // 预载（preloadRemote 按 expose css 注入），入口不需要 vite 预载助手：剥掉包装
-        // （保留内部加载箭头，__fgR 重试语义不变）+ 移除助手导入；残余调用注入提升的
-        // 本地空实现兜底（函数声明无 TDZ 面）。provider chunk 恢复懒求值。
-        // BI-FIX-2（续）：助手自持不止入口。消费方工程若自定义 manualChunks（含 undefined
-        // 覆盖，BPM prod 实测），插件注册的 preload-helper 独立分组失效 → 助手落进某个
-        // provider chunk；TLA 协商门面（fulgurjs-shared-*）动态导入 runtime 被 vite 包上
-        // 助手 → 「门面 ⇄ provider」静态边成环，求值期助手绑定 TDZ。对所有 fulgurjs-*
-        // 合成 chunk：识别「导入绑定以 (箭头, 数组|true) 两参调用」的助手用法 → 剥包装
-        // （保留内部箭头，__fgR 重试/动态 import 语义不变）→ 删除该助手导入边（成环边）。
-        // minified 产物下绑定名任意，按调用样式识别而非字面名。
-        // ---- 类型资源随构建输出（6.5.0）：声明 bundle → fulgurjs-types/ 资产 + manifest 定位 ----
-        // 生成失败（闭包编译错误等）不中断构建——manifest 不带 types、构建 WARN 明示；
-        // 严格门禁走 `npx @fulgurjs/federation types`（失败非零退出）
-        let typesRevision: string | undefined
-        if (n.dts && n.exposes.some((e) => !e.internal)) {
-          let typesResult: Awaited<ReturnType<typeof generateTypesBundle>>
-          try {
-            typesResult = await generateTypesBundle({
-              root: n.root,
-              exposes: n.exposes.filter((e) => !e.internal).map((e) => ({ name: e.name, import: e.import })),
-              pluginVersion: n.pluginVersion,
-            })
-          } catch (e) {
-            typesResult = { ok: false, diagnostics: [`声明生成发生未预期异常（已拦截，构建继续）：${(e as Error).message}`] }
-          }
-          if (typesResult.ok) {
-            for (const [rel, content] of typesResult.files) {
-              this.emitFile({ type: 'asset', fileName: `fulgurjs-types/${rel}`, source: content })
-            }
-            typesRevision = typesResult.index.revision
-            debugLog('types', { stage: 'generateBundle', tool: typesResult.tool, files: typesResult.fileCount, revision: typesRevision })
-          } else {
-            console.warn(
-              formatFulgurjsDiagnostic({
-                code: 'TYP-001',
-                symptom: `构建产物不包含远程类型资源（宿主类型同步将提示未提供）：${n.name}`,
-                cause: typesResult.diagnostics.join('\n'),
-                fix: '修复暴露闭包内的编译错误后重新构建；严格门禁可在 CI 运行 npx @fulgurjs/federation types（失败非零退出）；确需跳过可 dts: false',
-              }),
-            )
-          }
-        }
-        const manifest = genProdManifest(n, state.exposeFiles, entryChunkName ?? n.filename, typesRevision)
-        debugLog('manifest', {
-          stage: 'generateBundle',
-          exposes: Object.keys(state.exposeFiles).length,
-          exposesWithCss: Object.values(state.exposeFiles).filter((e) => e.css.length > 0).length,
-        })
-        this.emitFile({
-          type: 'asset',
-          fileName: 'fulgurjs-manifest.json',
-          source: JSON.stringify(manifest, null, 2),
-        })
+        await runGenerateBundlePost(this, bundle, state)
       },
     },
 
     configureServer(server: ViteDevServer): any {
-      const n = state.normalized
-      if (!n) return
-      warmResolvedSharedPaths(server)
-
-      // DEV-010仅说明预构建阶段，不能据此将持续失败归类为正常暂态。
-      if (n.exposes.length > 0 || n.remotes.length > 0) {
-        console.warn(
-          formatFulgurjsDiagnostic({
-            code: 'DEV-010',
-            symptom: 'dev 首次依赖预构建：服务监听就绪不等于页面依赖图已就绪；异常请求可能报告 504 / "ce" / Outdated Optimize Dep',
-            cause: '新依赖发现会触发Vite重新优化；本提示不能证明实际错误只是暂态，也不保证页面会自行恢复',
-            fix: '记录失败请求与优化日志，确认预构建完成后再开始稳定性验证；持续504或空白必须继续定位，检查重复dev进程及缓存，不得用无限刷新代替修复',
-          }),
-        )
-      }
-
-      // ---- remote 端中间件：容器入口 / manifest / 类型资源（跨 dev-server 协作的服务面）----
-      let typesServer: DevTypesServer | null = null
-      if (n.exposes.length > 0 && n.dts) {
-        stopServingTypes?.()
-        // 已在 configResolved 提前创建时复用同一实例（生成可能早已开始）。
-        typesServer = prepareTypes(n)
-        clearTypesLease()
-        // 源码变化 → 防抖重生成声明 bundle（revision 变化经 manifest 轮询传导到宿主）
-        let regenTimer: ReturnType<typeof setTimeout> | null = null
-        const syncedTypesDir = typeof n.dts === 'object' && n.dts.dir
-          ? path.resolve(n.root, n.dts.dir)
-          : path.join(n.root, fs.existsSync(path.join(n.root, 'src')) ? 'src/fulgurjs/types' : '.fulgurjs/types')
-        const scheduleRegen = (id: string): void => {
-          if (!isTypesInputChange(n.root, id, syncedTypesDir)) return
-          typesServer?.markInputChanged()
-          if (regenTimer) clearTimeout(regenTimer)
-          regenTimer = setTimeout(() => {
-            regenTimer = null
-            typesServer?.invalidate()
-          }, 800)
-        }
-        server.watcher?.on('change', scheduleRegen)
-        server.watcher?.on('unlink', scheduleRegen)
-        server.watcher?.on('add', scheduleRegen)
-        const cleanupTypes = (): void => {
-          if (regenTimer) clearTimeout(regenTimer)
-          server.watcher?.off('change', scheduleRegen)
-          server.watcher?.off('unlink', scheduleRegen)
-          server.watcher?.off('add', scheduleRegen)
-          typesServer?.dispose()
-          if (earlyTypesServer === typesServer) { earlyTypesServer = null; earlyTypesKey = '' }
-          if (stopServingTypes === cleanupTypes) stopServingTypes = null
-        }
-        stopServingTypes = cleanupTypes
-        server.httpServer?.once('close', cleanupTypes)
-      }
-      if (n.exposes.length > 0) {
-        const baseNorm = state.base
-        server.middlewares.use((req, res, next) => {
-          const raw = (req.url ?? '').split('?')[0]
-          const stripped = raw.startsWith(baseNorm) ? `/${raw.slice(baseNorm.length)}` : raw
-          const isTypesReq = stripped.startsWith('/@fulgurjs-types/') || stripped === '/@fulgurjs-types'
-          if (stripped === '/@fulgurjs-entry.js' || stripped === '/@fulgurjs-manifest.json' || isTypesReq) {
-            // WP5：端点 CORS 与 server.cors 同一来源策略（devCorsOrigins；缺省 '*' 保持现状）
-            const origin = Array.isArray(req.headers.origin) ? req.headers.origin[0] : req.headers.origin
-            for (const [k, v] of Object.entries(corsHeadersFor(origin, n.devCorsOrigins))) {
-              res.setHeader(k, v)
-            }
-            res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS')
-            res.setHeader('Access-Control-Allow-Headers', '*')
-            if (req.method === 'OPTIONS') {
-              res.statusCode = 204
-              res.end()
-              return
-            }
-            if (isTypesReq) {
-              // 类型资源：bundle 就绪前 503（宿主有界重试+轮询），就绪后只服务清单登记键
-              const served = typesServer?.servePath(stripped) ?? null
-              if (served) {
-                res.setHeader('Content-Type', served.contentType)
-                res.setHeader('Cache-Control', 'no-cache')
-                res.end(served.body)
-              } else {
-                res.statusCode = 503
-                res.setHeader('Content-Type', 'application/json; charset=utf-8')
-                res.end(JSON.stringify({ error: 'fulgurjs types bundle not ready (generating or failed); retry via manifest polling' }))
-              }
-              return
-            }
-            if (stripped === '/@fulgurjs-entry.js') {
-              res.setHeader('Content-Type', 'application/javascript; charset=utf-8')
-              res.setHeader('Cache-Control', 'no-cache')
-              res.end(genDevRemoteEntry(n, baseNorm))
-              return
-            }
-            res.setHeader('Content-Type', 'application/json; charset=utf-8')
-            res.end(JSON.stringify(genDevManifest(n, baseNorm, typesServer?.revision() ?? undefined)))
-            return
-          }
-          next()
-        })
-      }
-
-      // ---- host 端：dev 远程类型同步（后台，不阻塞页面服务）----
-      if (n.remotes.length > 0 && n.dts && state.command === 'serve') {
-        server.httpServer?.once('listening', () => {
-          const dtsOpt = n.dts === true ? true : n.dts
-          const typesRoot = path.join(
-            n.root,
-            dtsOpt === false ? '' : (typeof dtsOpt === 'object' ? dtsOpt.dir : undefined)
-              ?? (fs.existsSync(path.join(n.root, 'src')) ? 'src/fulgurjs/types' : '.fulgurjs/types'),
-          )
-          // 清理已从配置移除的远程的旧生成物（只清插件自有账本登记的文件）
-          try {
-            if (fs.existsSync(typesRoot)) {
-              const activeKeys = new Set(n.remotes.map((r) => r.key))
-              for (const name of fs.readdirSync(typesRoot)) {
-                if (!activeKeys.has(name)) removeGeneratedTypes(typesRoot, name)
-              }
-            }
-          } catch { /* 清理失败不阻塞启动 */ }
-          const syncable = n.remotes.filter((r) => r.devEntry && !r.promise)
-          if (syncable.length === 0) return
-          const stop = startRemoteTypesSyncLoop({
-            root: n.root,
-            typesRoot,
-            remotes: syncable.map((r) => ({ key: r.key, devEntry: r.devEntry })),
-            // 消费/提供双角色的公开源码可能直接 import 上游具名类型。
-            // 首轮编译早于同步时会失败；仅在新类型原子写入后重检，普通轮询不触发。
-            onSynced: () => typesServer?.invalidate(),
-          })
-          server.httpServer?.once('close', stop)
-        })
-      }
-
-      // ---- D.5 DEV-001/002/005/006 启动探针（单次快连，WARN 不阻塞）+ schema 缓存 ----
-      if (n.remotes.length > 0) {
-        let probeTimer: ReturnType<typeof setTimeout> | undefined
-        let closed = false
-        server.httpServer?.once('close', () => {
-          closed = true
-          if (probeTimer) { clearTimeout(probeTimer); probeTimer = undefined }
-        })
-        server.httpServer?.once('listening', () => {
-          if (closed) return
-          // 宽限 5s：宿主常先于 remote 启动，降低假阳性
-          probeTimer = setTimeout(() => {
-            probeTimer = undefined
-            if (closed) return
-            remoteSchemaPromise ??= probeRemotesAndBuildSchema(n).then(
-              genRemoteSchemaModule,
-            ).catch(() => genEmptyRemoteSchemaModule())
-          }, 5000)
-        })
-      }
-
-      // ---- D.5 DEV-009：联邦虚拟模块 404 拦截（.vite 缓存漂移高频坑的显式指引）----
-      // configureServer 返回函数 = 内部中间件之后执行（此时仍未处理的 fulgurjs 相关请求即 404）
-      return () => {
-        server.middlewares.use((req: any, res: any, next: () => void) => {
-          const url = req.url ?? ''
-          if (req.method === 'GET' && url.includes('fulgurjs')) {
-            res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
-            res.end(
-              formatFulgurjsDiagnostic({
-                code: 'DEV-009',
-                symptom: `联邦模块请求 404：${url.slice(0, 120)}`,
-                cause: 'node_modules/.vite 预构建缓存与当前插件产物不一致（immutable 缓存按 ?f= 签名长期持有，插件 dist 更新后旧签名必 404）',
-                fix: 'rm -rf node_modules/.vite 后重启 dev server，并更换全新浏览器 profile（浏览器也持有旧缓存）',
-              }),
-            )
-            return
-          }
-          next()
-        })
-      }
+      return devServer.configureServer(server, state)
     },
   }
 
@@ -1832,25 +1000,6 @@ export function federation(options: FederationOptions): Plugin[] {
     },
   }
 
-  // 仅收集参与共享改写的物理路径；不能在入口扫描前向Vite登记优化依赖。
-  function warmResolvedSharedPaths(server: ViteDevServer) {
-    const n = state.normalized
-    if (!n?.devSharedSelf) return
-    // Vite 5–8 的容器运行时支持内部scan标记，公开类型省略了它；保留公开isEntry
-    // 参数并显式标注扩展，避免普通resolveId登记missing import并提前切换优化批次。
-    const resolveOptions: NonNullable<Parameters<ViteDevServer['pluginContainer']['resolveId']>[2]> & { scan: true } = {
-      isEntry: false, scan: true,
-    }
-    for (const s of n.shared) {
-      if (s.import === false) continue
-      void server.pluginContainer
-        .resolveId(s.import, path.join(n.root, 'index.html'), resolveOptions)
-        .then((r) => {
-          if (r?.id) state.resolvedSharedPaths.set(r.id.split('?')[0], s.configKey)
-        })
-        .catch(() => {})
-    }
-  }
 
   /**
    * build 下的 post 兜底改写（D6-4 / WP1）：unplugin-auto-import 等后置插件在 pre.transform
@@ -1899,109 +1048,8 @@ export function federation(options: FederationOptions): Plugin[] {
   // 提供方构建无法知道消费方是否传入组件 props，因此不自动发射必填参数告警。
   // 消费方参数检查由分发的远程声明承担；未使用类型时需在调用处自行保证。
 
-  // D3：页面级 react-refresh 单例发布（跨源 Fast Refresh 的宿主侧）。post 阶段执行：
-  // @vitejs/plugin-react 的 preamble 注入在 normal 阶段（晚于本插件 pre 钩子），只有
-  // post 能看到最终的 preamble 内联脚本。脚本插在 preamble 之后、应用模块之前执行。
-  const reactRefreshPublisher: Plugin = {
-    name: 'fulgurjs:react-refresh-publisher',
-    enforce: 'post',
-    transformIndexHtml: {
-      order: 'post',
-      handler(html) {
-        if (state.command !== 'serve' || !state.normalized) return html
-        if (!html.includes('/@react-refresh')) {
-          // 5.3.0 桥接：宿主未装 @vitejs/plugin-react（如 Vue 宿主消费 React 桥接远程）时，
-          // 远程 React 模块的 HMR 尾部硬检查 window.$RefreshReg$，未注入 preamble 直接拒绝
-          // 求值（"can't detect preamble"）。此处从第一个 http(s) dev 远程的 origin 引入
-          // react-refresh：注入 preamble（$RefreshReg$/$RefreshSig$）+ 发布页面级单例
-          // （__FULGURJS_REACT_REFRESH__）——Vue 宿主页无本地 renderer，该副本即唯一实例；
-          // React 宿主走上方常规分支，不受影响。纯 Vue 场景无 http(s) dev 远程，零注入。
-          // 5.3.1 补条件：宿主 shared 含 react/react-dom（即确有消费 React 模块的意图）才注入
-          // ——纯 Vue 宿主（remotes 全是 Vue 远程）注入只会让远程 origin 返回 404
-          // （Vue 远程无 plugin-react 中间件，每页一条 console error；host-vue fixtures 实测）。
-          const hostConsumesReact = state.normalized.shared.some(
-            (s) => s.shareKey === 'react' || s.shareKey === 'react-dom',
-          )
-          if (!hostConsumesReact) return html
-          const httpOrigins = state.normalized.remotes
-            .map((r) => { try { return new URL(r.devEntry).origin } catch { return null } })
-            .filter((o): o is string => o !== null && /^https?:/.test(o ?? ''))
-          if (httpOrigins.length === 0) return html
-          // 5.4.2 修复（多远程宿主）：首个 http 远程未必是 React 远程（如 Vue 宿主同时挂
-          // Vue 子应用与 React 子应用），静态 import 错源会以 MIME 错误告吹、标志也无法设置，
-          // 真正消费 React 的远程因此拒绝求值（"can't detect preamble"）。改为：标志与注册器
-          // 先同步设置（preamble 语义只要求这两个钩子存在），再用动态 import 容错取真身——
-          // 错源远程静默跳过（零 console 噪声），正确实例由远程模块的 shim 自举兜底
-          // （genReactRefreshShim）或本脚本命中 React 远程 origin 时直接发布。
-          // 5.5.2：多个 http 远程时「选哪个 origin」无法在本机判定（Vue/React 远程外观相同），
-          // 猜错虽被 catch 但浏览器仍会记录一条 404 网络噪声——此时直接跳过跨源导入：
-          // 同步标志已保证 preamble 硬检查通过，真实 react-refresh 实例由各 React 远程
-          // 自带 origin 的 shim 自举并发布页面级单例（JeecgBoot-A 实测：B(5372,Vue)+C(5373,React)
-          // 双远程下 A 页 404 噪声归零，React-C 挂载与 HMR 不受影响）。
-          const remoteOrigin = httpOrigins.length === 1 ? httpOrigins[0] : null
-          if (!remoteOrigin) {
-            return (
-              `<script type="module">` +
-              'window.$RefreshReg$ = () => {};window.$RefreshSig$ = () => (type) => type;window.__vite_plugin_react_preamble_installed__ = true;' +
-              `</script>` + html
-            )
-          }
-          return (
-            `<script type="module">` +
-            'window.$RefreshReg$ = () => {};window.$RefreshSig$ = () => (type) => type;window.__vite_plugin_react_preamble_installed__ = true;' +
-            `(async () => { try { const __fulgurjs_rr = await import(${JSON.stringify(`${remoteOrigin}/@react-refresh`)});` +
-            `try { __fulgurjs_rr.default?.injectIntoGlobalHook?.(window); } catch {}` +
-            `(globalThis).${REACT_REFRESH_GLOBAL_KEY} ??= __fulgurjs_rr; } catch {} })();` +
-            `</script>` + html
-          )
-        }
-        const lastRef = html.lastIndexOf('/@react-refresh')
-        const scriptEnd = html.indexOf('</script>', lastRef)
-        if (scriptEnd === -1) return html
-        const out = html.slice(0, scriptEnd + '</script>'.length) + genReactRefreshPublisherScript() + html.slice(scriptEnd + '</script>'.length)
-        return out
-      },
-    },
-  }
-
-  // D3 + D4：dev client 双实例兼容（post 阶段，转换一次对所有消费方生效）。
-  // 1) react-refresh 导入改写到单例 shim：@vitejs/plugin-react 可能在本插件之前或之后
-  //    注入导入，post 阶段保证两种顺序都覆盖；纯字符串替换幂等。
-  // 2) vite-error-overlay 构造注册表化（Vite 5.x 双 client 缺陷修复）：Vite 5 客户端
-  //    define 有注册守卫，双 client 场景第二份客户端的本地 ErrorOverlay 类未注册，
-  //    而未注册的 HTMLElement 子类 new 时按 HTML 规范抛 IllegalConstructor → 远程编译
-  //    错误覆盖层无法显示。Vite ≥6 已改为 customElements.get(overlayId) 构造（client
-  //    createErrorOverlay 同款修法）；此处把该修法前移到 Vite 5 客户端代码上——第一份
-  //    客户端经注册表取到自身注册类（行为不变），第二份取到第一份的注册类（覆盖层可
-  //    构造、可见、可关闭）。不改已安装 Vite 源码；不匹配的客户端版本零改动。
-  const devClientCompat: Plugin = {
-    name: 'fulgurjs:dev-client-compat',
-    enforce: 'post',
-    transform(code, id) {
-      if (state.command !== 'serve' || !state.normalized) return null
-      const clean = id.split('?')[0]
-      let rewritten = code
-      // shim 自身不得参与改写：shim 的 fallback import("/@react-refresh") 若被改成
-      // import(shim) 即自引用 + 顶层 await 死锁（5.3.0 桥接轮实测：无 plugin-react 的
-      // Vue 宿主消费 React 远程时页面永久挂起）。未改写的 shim 回退远程 origin 的
-      // /@react-refresh 真身——Vue 宿主页无本地 renderer，远程副本即唯一实例，语义正确；
-      // React 宿主页仍由 publisher 先发布宿主副本，shim 优先读全局单例（D3 行为不变）。
-      if (clean !== '\0virtual:fulgurjs-react-refresh-shim' && code.includes('"/@react-refresh"')) {
-        rewritten = rewritten
-          .split('from "/@react-refresh"')
-          .join(`from "${REACT_REFRESH_SHIM_URL}"`)
-          .split('import("/@react-refresh")')
-          .join(`import("${REACT_REFRESH_SHIM_URL}")`)
-      }
-      if (clean.includes('vite/dist/client/client') && rewritten.includes('new ErrorOverlay(')) {
-        rewritten = rewritten
-          .split('new ErrorOverlay(')
-          .join('new (customElements.get(overlayId) ?? ErrorOverlay)(')
-      }
-      if (rewritten === code) return null
-      return { code: rewritten, map: null }
-    },
-  }
+  const reactRefreshPublisher = createReactRefreshPublisherPlugin(state)
+  const devClientCompat = createDevClientCompatPlugin(state)
 
   // 独立的准备钩子只提前类型任务，不改变core对共享/分包配置的合并顺序。
   return [pre, post, devClientCompat, reactRefreshPublisher, typesPreparation]

@@ -182,3 +182,22 @@ export function routingChannelNotProvidedError(spec: string): FgError {
     { spec },
   )
 }
+
+/** 桥接宿主默认错误占位的统一文案与错误码派生（Vue/React 宿主共用，保持两端口径一致） */
+export function bridgeErrorViewCopy(error: unknown, canRetry: boolean): {
+  code: string
+  title: string
+  message: string
+  hint: string
+} {
+  const err = error as (Error & { code?: string }) | undefined
+  const code = err?.code ?? 'UNKNOWN'
+  return {
+    code,
+    title: `桥接应用加载失败（错误码 ${code}）`,
+    message: diagnosticMessage(error ?? 'unknown error'),
+    hint: canRetry
+      ? '「重试加载」在当前页面重建挂载；若浏览器已缓存失败的模块，请用「刷新页面重试」——它会整页刷新（保留当前地址），未保存的页面状态会丢失。'
+      : '该容器已封锁（同页无法安全重挂），只能整页刷新恢复——点击「刷新页面重试」会重新加载页面（保留当前地址），未保存的页面状态会丢失。',
+  }
+}

@@ -35,26 +35,13 @@ import {
   type BridgeApp,
 } from './bridge-core'
 import { diagnosticMessage } from './runtime/errors'
-import { bridgeHostError } from './bridge-errors'
-import { RoutingChannel, assertBridgeRoutingProtocol, type BridgeHostRouting } from './bridge-router-core'
+import { bridgeErrorViewCopy, bridgeHostError } from './bridge-errors'
+import { RoutingChannel, assertBridgeRoutingProtocol, bridgeRoutingKey, type BridgeHostRouting } from './bridge-router-core'
 import type { FgBridgeEntry, FgBridgeAppProps } from './remote-types'
 import type { FgTypeAuto } from '@fulgurjs/federation/internal/registry.js'
 
 type LoadRemoteFn = (spec: string, opts?: { retries?: number }) => Promise<any>
 
-const navIds = new WeakMap<object, number>()
-let nextNavId = 0
-/** routing prop 的绑定键：basePath + navigation 实例身份（同实例不重挂，换实例触发重建） */
-function routingKey(routing: BridgeHostRouting | undefined): string | undefined {
-  if (!routing) return undefined
-  const nav = routing.navigation
-  let id = 0
-  if (nav && typeof nav === 'object' && typeof nav.navigate === 'function') {
-    id = navIds.get(nav) ?? ++nextNavId
-    navIds.set(nav, id)
-  }
-  return routing.basePath + '|' + id
-}
 
 /** 渲染函数形态的错误占位：(error, retry) => ReactNode */
 export type BridgeErrorFallback = (error: unknown, retry: () => void) => ReactNode
@@ -92,16 +79,11 @@ const SECONDARY_BUTTON_STYLE = {
 } as const
 
 function DefaultBridgeErrorView({ error, retry, blocked }: { error: unknown; retry: () => void; blocked?: boolean }): ReactNode {
-  const err = error as (Error & { code?: string }) | undefined
-  const code = err?.code ?? 'UNKNOWN'
-  const message = diagnosticMessage(error ?? 'unknown error')
+  const { code, title, message, hint } = bridgeErrorViewCopy(error, !blocked)
   return createElement('div', { style: ERROR_STYLE, 'data-fulgurjs-error': code }, [
-    createElement('p', { key: 't', style: { margin: '0 0 4px', fontWeight: 600 } }, `桥接应用加载失败（错误码 ${code}）`),
+    createElement('p', { key: 't', style: { margin: '0 0 4px', fontWeight: 600 } }, title),
     createElement('p', { key: 'm', style: MESSAGE_STYLE }, message),
-    createElement('p', { key: 'n', style: { margin: '0 0 10px' } },
-      blocked
-        ? '该容器已封锁（同页无法安全重挂），只能整页刷新恢复——点击「刷新页面重试」会重新加载页面（保留当前地址），未保存的页面状态会丢失。'
-        : '「重试加载」在当前页面重建挂载；若浏览器已缓存失败的模块，请用「刷新页面重试」——它会整页刷新（保留当前地址），未保存的页面状态会丢失。'),
+    createElement('p', { key: 'n', style: { margin: '0 0 10px' } }, hint),
     blocked
       ? null
       : createElement('button', { key: 'r', type: 'button', style: BUTTON_STYLE, 'data-fulgurjs-retry': '', onClick: retry }, '重试加载'),
@@ -257,7 +239,7 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
         // （启用/关闭/换前缀/换端口）都重走加载生命周期；同会话重渲染或只换 appProps
         // 引用不重挂（§4.3）。routing 引用重建但键相同 → 不重挂、不重复订阅。
         // eslint-disable-next-line react-hooks/exhaustive-deps
-      }, [props.sessionKey, attempt, routingKey(latest.current.routing)])
+      }, [props.sessionKey, attempt, bridgeRoutingKey(latest.current.routing)])
 
       const retry = (): void => setAttempt((a) => a + 1)
 

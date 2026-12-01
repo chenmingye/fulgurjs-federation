@@ -13,6 +13,8 @@
 import { satisfies, compareVersions } from '../semver'
 import { FgError, ErrorCodes, markRemoteErrorReported, diagnosticUrl, diagnosticMessage } from './errors'
 import { RUNTIME_VERSION } from '../version'
+import { createPreloadRemote, parseSpec as parseRemoteSpec, type PreloadRemoteOptions } from './preload'
+export type { PreloadRemoteOptions }
 // 类型-only 包自引用（编译期擦除，无运行时导入）：远程类型注册表声明在公共 /runtime
 // 入口。必须用包名而非相对路径——各入口的 dts 打包会把相对引用内联成私有副本，
 // 注册表增强（declare module '@fulgurjs/federation/runtime'）就到不了这些副本；
@@ -69,9 +71,6 @@ export interface LoadRemoteOptions {
   consumerApp?: unknown
 }
 
-export interface PreloadRemoteOptions {
-  mode?: 'preload' | 'prefetch'
-}
 
 export interface LoadShareOptions {
   requiredVersion?: string | false
@@ -215,14 +214,7 @@ function createRuntime() {
     !!opts.singleton, !!opts.strictVersion,
   ])
   const loadedModules = new Map<string, Promise<any>>()
-  const remoteManifests = new Map<string, Promise<any | undefined>>()
-  const stylesheetLoads = new WeakMap<HTMLLinkElement, Promise<void>>()
   const containerInitScopes = new WeakMap<object, string>()
-
-  // 观测钩子失败仅输出脱敏摘要，不改变业务加载结果。
-  const warnObserver = (name: string, error: unknown): void => {
-    console.warn(`[fulgurjs] ${name} 钩子失败（不影响加载），请检查：`, diagnosticMessage(error))
-  }
 
   const initializedPlugins = new WeakSet<RuntimePlugin>()
   const hookLists: { [K in keyof RuntimeHooks]-?: NonNullable<RuntimeHooks[K]>[] } = {
@@ -233,7 +225,9 @@ function createRuntime() {
     key: K, info: Parameters<NonNullable<RuntimeHooks[K]>>[0],
   ): void {
     for (const hook of hookLists[key] as Array<(value: typeof info) => void>) {
-      try { hook(info) } catch (error) { if (key !== 'onRemoteError') warnObserver(key, error) }
+      try { hook(info) } catch (error) {
+        if (key !== 'onRemoteError') console.warn(`[fulgurjs] ${key} 钩子失败（不影响加载），请检查：`, diagnosticMessage(error))
+      }
     }
   }
   const shareInfo = (name: string, opts: LoadShareOptions, picked?: ShareEntry) => {
@@ -314,51 +308,41 @@ function createRuntime() {
           /* 预载失败由 MFU-007 通道上报，不阻断 setup 模块导入 */
         }
       }
+      const invalidExport = (reason: string, fix: string) => new FgError(
+        ErrorCodes.SETUP_INVALID_EXPORT,
+        `现象：远程应用 "${remote.name}" 的 setup 模块 "${setupKey}" 无法初始化。\n原因：${reason}\n修法：${fix}`,
+        { remote: remote.name, module: setupKey },
+      )
       const mod = await container.get(setupKey)
       const setupFn = mod?.default
       const hasDeclaration = mod?.onSession !== undefined || mod?.globalComponents !== undefined || mod?.pageProviders !== undefined
       if ((setupFn !== undefined && typeof setupFn !== 'function') || (!setupFn && !hasDeclaration)) {
-        throw new FgError(
-          ErrorCodes.SETUP_INVALID_EXPORT,
-          `现象：远程应用 "${remote.name}" 的 setup 模块 "${setupKey}" 无法初始化。\n` +
-            `原因：默认导出类型为 ${mod == null ? String(mod) : typeof setupFn}，且模块不满足初始化声明契约。\n` +
-            `修法：默认导出初始化函数，或只声明 onSession/globalComponents/pageProviders；空模块与非函数默认导出无效。`,
-          { remote: remote.name, module: setupKey },
+        throw invalidExport(
+          `默认导出类型为 ${mod == null ? String(mod) : typeof setupFn}，且模块不满足初始化声明契约。`,
+          '默认导出初始化函数，或只声明 onSession/globalComponents/pageProviders；空模块与非函数默认导出无效。',
         )
       }
       if (mod.onSession !== undefined && typeof mod.onSession !== 'function') {
-        throw new FgError(
-          ErrorCodes.SETUP_INVALID_EXPORT,
-          `现象：远程应用 "${remote.name}" 的 setup 模块 "${setupKey}" 无法初始化。\n` +
-            `原因：onSession 导出类型为 ${typeof mod.onSession}，应为函数。\n` +
-            `修法：将 onSession 改为具名导出的函数，或删除该导出。`,
-          { remote: remote.name, module: setupKey },
+        throw invalidExport(
+          `onSession 导出类型为 ${typeof mod.onSession}，应为函数。`,
+          '将 onSession 改为具名导出的函数，或删除该导出。',
         )
       }
       st.setupExports = mod
       if (mod.globalComponents !== undefined) {
-        // 契约校验：必须是普通对象（键=注册名 → 值=组件）；值的具体形状由消费方框架判定
         if (typeof mod.globalComponents !== 'object' || mod.globalComponents === null || Array.isArray(mod.globalComponents)) {
-          throw new FgError(
-            ErrorCodes.SETUP_INVALID_EXPORT,
-            `现象：远程应用 "${remote.name}" 的 setup 模块 "${setupKey}" 无法初始化。\n` +
-              `原因：globalComponents 导出类型为 ${Array.isArray(mod.globalComponents) ? 'array' : typeof mod.globalComponents}，应为对象（键=组件注册名，值=组件）。\n` +
-              `修法：改为 export const globalComponents = { 组件注册名: 组件 } 形态，或删除该导出。`,
-            { remote: remote.name, module: setupKey },
+          throw invalidExport(
+            `globalComponents 导出类型为 ${Array.isArray(mod.globalComponents) ? 'array' : typeof mod.globalComponents}，应为对象（键=组件注册名，值=组件）。`,
+            '改为 export const globalComponents = { 组件注册名: 组件 } 形态，或删除该导出。',
           )
         }
         st.globalComponents = mod.globalComponents as Record<string, unknown>
       }
       if (mod.pageProviders !== undefined) {
-        // 契约校验（与 globalComponents 同口径：导出形态在 runtime 校验，项的内容由
-        // 消费方适配器在解析时校验）：必须是数组（每项=组件对象或函数，外→内顺序）
         if (!Array.isArray(mod.pageProviders)) {
-          throw new FgError(
-            ErrorCodes.SETUP_INVALID_EXPORT,
-            `现象：远程应用 "${remote.name}" 的 setup 模块 "${setupKey}" 无法初始化。\n` +
-              `原因：pageProviders 导出类型为 ${typeof mod.pageProviders}，应为数组（每项=组件或零参 loader）。\n` +
-              `修法：改为 export const pageProviders = [AppProvider] 或 [() => import('./X').then((m) => m.AppProvider)] 形态，或删除该导出。`,
-            { remote: remote.name, module: setupKey },
+          throw invalidExport(
+            `pageProviders 导出类型为 ${typeof mod.pageProviders}，应为数组（每项=组件或零参 loader）。`,
+            `改为 export const pageProviders = [AppProvider] 或 [() => import('./X').then((m) => m.AppProvider)] 形态，或删除该导出。`,
           )
         }
         st.pageProviders = mod.pageProviders
@@ -468,6 +452,8 @@ function createRuntime() {
       window.dispatchEvent(new CustomEvent('fulgurjs:error', { detail: info }))
     }
   }
+
+  const preloadRemote = createPreloadRemote(remotes, emitError)
 
   function initSharing(scopeName = 'default'): ShareScopeMap {
     getScope(scopeName)
@@ -954,17 +940,20 @@ function createRuntime() {
     return withTimeout(inflight, remote.timeout ?? DEFAULT_TIMEOUT, `加载远程入口 ${sanitizeUrl(url)}`)
   }
 
+  function assertContainerScope(container: any, remoteName: string, scopeKey: string): void {
+    const prevScope = containerInitScopes.get(container)
+    if (prevScope && prevScope !== scopeKey) {
+      throw new FgError(
+        ErrorCodes.CONTAINER_REINIT_CONFLICT,
+        `远程容器 "${remoteName}" 已使用共享作用域 "${prevScope}" 初始化，不能再以 "${scopeKey}" 初始化。请统一 shareScope 配置。`,
+      )
+    }
+  }
+
   async function acquireContainer(remote: RemoteInternal, overrides?: { retries?: number }): Promise<any> {
     const scopeKey = remote.shareScope || 'default'
     if (remote.container) {
-      // 缓存路径同样校验：对已 init 的容器换 scope → MFU-005（webpack 语义）
-      const prevScope = containerInitScopes.get(remote.container)
-      if (prevScope && prevScope !== scopeKey) {
-        throw new FgError(
-          ErrorCodes.CONTAINER_REINIT_CONFLICT,
-          `远程容器 "${remote.name}" 已使用共享作用域 "${prevScope}" 初始化，不能再以 "${scopeKey}" 初始化。请统一 shareScope 配置。`,
-        )
-      }
+      assertContainerScope(remote.container, remote.name, scopeKey)
       return remote.container
     }
     if (remote.containerPromise) return remote.containerPromise
@@ -1042,22 +1031,13 @@ function createRuntime() {
         if (succeeded) break
       }
       if (!succeeded || !container) {
-        // WP6：错误信息中的 URL 脱敏——去用户名/密码与 query 参数（凭证可能藏在 query），
-        // 诊断保留 remote 名与 origin
         const shown = sanitizeUrl(remote.entry)
-        const hints: string[] = []
-        if (/^https?:\/\//.test(remote.entry) && typeof location !== 'undefined') {
-          hints.push(`1. 在浏览器打开 ${shown}，确认远程开发服务已启动，并返回 JS 而非 HTML。`)
-          hints.push(`2. 核对 federation({ remotes }) 中的地址；开发和生产地址可以不同。`)
-          hints.push(`3. 若跨域，检查远程开发服务的 server.cors 配置。`)
-        } else {
-          hints.push(`1. 在浏览器打开 ${shown}，确认远程应用已部署，且入口返回 JS。`)
-          hints.push(`2. 检查 Nginx/CDN 的入口路径映射；该地址不能回退到 index.html。`)
-        }
+        const hints = /^https?:\/\//.test(remote.entry) && typeof location !== 'undefined'
+          ? `1. 在浏览器打开 ${shown}，确认远程开发服务已启动，并返回 JS 而非 HTML。\n2. 核对 federation({ remotes }) 中的地址；开发和生产地址可以不同。\n3. 若跨域，检查远程开发服务的 server.cors 配置。`
+          : `1. 在浏览器打开 ${shown}，确认远程应用已部署，且入口返回 JS。\n2. 检查 Nginx/CDN 的入口路径映射；该地址不能回退到 index.html。`
         throw new FgError(
           ErrorCodes.REMOTE_LOAD_FAILED,
-          `现象：无法从 ${shown} 加载远程应用 "${remote.name}"。\n` +
-            `原因：${diagnosticMessage(lastErr)}\n修法：\n${hints.join('\n')}`,
+          `现象：无法从 ${shown} 加载远程应用 "${remote.name}"。\n原因：${diagnosticMessage(lastErr)}\n修法：\n${hints}`,
           { remote: remote.name, stage: 'container' },
           { cause: lastErr },
         )
@@ -1067,13 +1047,7 @@ function createRuntime() {
 
       // init：容器收养整个 share scope map（按引用），注册自己的 provided modules
       // 模块命名空间对象是密封的，init scope 标记存 WeakMap
-      const prevScope = containerInitScopes.get(container)
-      if (prevScope && prevScope !== scopeKey) {
-        throw new FgError(
-          ErrorCodes.CONTAINER_REINIT_CONFLICT,
-          `远程容器 "${remote.name}" 已使用共享作用域 "${prevScope}" 初始化，不能再以 "${scopeKey}" 初始化。请统一 shareScope 配置。`,
-        )
-      }
+      assertContainerScope(container, remote.name, scopeKey)
       if (typeof container.init === 'function') {
         await container.init(shareScopeMap)
       }
@@ -1098,12 +1072,7 @@ function createRuntime() {
         b.openUntil = Date.now() + remote.breakerResetMs
         b.fails = 0
       }
-      if (err instanceof FgError) {
-        emitError({ remote: remote.name, error: err })
-        throw err
-      }
-      // 带 code 的领域错误（如 MFU-002 名称不匹配）原样穿透，不重包装为 MFU-001
-      if ((err as any)?.code) {
+      if (err instanceof FgError || (err as any)?.code) {
         emitError({ remote: remote.name, error: err as FgError })
         throw err
       }
@@ -1116,17 +1085,6 @@ function createRuntime() {
     }
   }
 
-  function parseSpec(spec: string): { remote: string; module: string } {
-    const idx = spec.indexOf('/')
-    if (idx === -1) return { remote: spec, module: '' }
-    return { remote: spec.slice(0, idx), module: normalizeModuleName(spec.slice(idx + 1)) }
-  }
-
-  function normalizeModuleName(m: string): string {
-    if (!m) return ''
-    return m.startsWith('.') ? m : `./${m}`
-  }
-
   async function loadRemote<T = FgTypeAuto, S extends string = string>(
     // 泛型顺序兼容老用法：显式 loadRemote<MyModule>(spec) 的类型绑定第一个参数（用户接管，
     // 此时入口检查退化为 string）；未给泛型时 T=FgTypeAuto → 按注册表推导（已同步入口获得
@@ -1134,7 +1092,7 @@ function createRuntime() {
     spec: S & FgStaticEntry<S>,
     opts?: LoadRemoteOptions,
   ): Promise<T extends FgTypeAuto ? FgRemoteModule<S> : T> {
-    const { remote: name, module } = parseSpec(spec)
+    const { remote: name, module } = parseRemoteSpec(spec)
     // MFU-014：setup/onSession 同步执行段内递归 loadRemote 同一远程（自等待死锁的显式报错）
     if (module && lifecycleSyncRemote === name) {
       throw new FgError(
@@ -1154,32 +1112,25 @@ function createRuntime() {
         { remote: name },
       )
     }
+    const fallbackOnError = async (err: unknown) => {
+      if (!opts?.fallbackModule) throw err
+      console.error(`[fulgurjs] 远程模块 "${spec}" 加载失败；使用配置的 fallbackModule。摘要：`, diagnosticMessage(err))
+      emitError({ remote: name, error: err as FgError })
+      return await opts.fallbackModule()
+    }
     let container: any
     try {
       const stylesReady = module && remote.manifestUrl ? preloadRemote(spec) : Promise.resolve()
       ;[container] = await Promise.all([acquireContainer(remote, { retries: opts?.retries }), stylesReady])
     } catch (err) {
-      if (opts?.fallbackModule) {
-        console.error(`[fulgurjs] 远程模块 "${spec}" 加载失败；使用配置的 fallbackModule。摘要：`, diagnosticMessage(err))
-        emitError({ remote: name, error: err as FgError })
-        return await opts.fallbackModule()
-      }
-      throw err
+      return fallbackOnError(err)
     }
     if (!module) return container
-    // setup/onSession 生命周期：容器 init（shared 作用域收养）完成后、返回业务模块前执行；
-    // 已缓存的业务模块同样经过此处——换账号后打开已加载过的页面仍会触发新代次的 onSession
     await ensureLifecycle(remote, container)
-    // 全局注册组件安装：远程 setup 声明的 globalComponents 幂等注册到本次消费方 app。
-    // 每次加载都执行（不随 setup 只跑一次）——桥接子应用每次挂载新建 app 实例，
-    // 一次性注册会漏掉重进；app.component 同名覆盖天然幂等，重复注册无副作用。
     const gc = lifecycleOf(name).globalComponents
     const consumerApp = opts?.consumerApp as { component?: (n: string, c: unknown) => unknown; directive?: (n: string, d: unknown) => unknown; pageProviders?: (list: unknown[]) => void } | undefined
     if (gc && consumerApp && typeof consumerApp.component === 'function') {
       for (const compName of Object.keys(gc)) {
-        // 指令按约定键交付（"directive:名称"）：ElementPlus/Avue 等带指令的库经组件捕获器
-        // 安装时，指令只能走单独通道；消费方注册器实现了 directive 即真注册，否则跳过
-        // （不可把指令对象误注册为组件——名字不会作为标签使用，但会污染注册表语义）。
         if (compName.startsWith('directive:')) {
           if (typeof consumerApp.directive === 'function') consumerApp.directive(compName.slice('directive:'.length), gc[compName])
           continue
@@ -1187,9 +1138,6 @@ function createRuntime() {
         consumerApp.component(compName, gc[compName])
       }
     }
-    // 祖先 Provider 交付：消费方适配器经 consumerApp.pageProviders 捕获后在自己的组件
-    // 提取点包裹（与 globalComponents 同一 consumerApp 协议；Vue/React remoteComponent 与
-    // 宿主页面适配器传入，手动 loadRemote / useLoadRemote 不传即不应用）
     const pp = lifecycleOf(name).pageProviders
     if (pp && pp.length > 0 && typeof consumerApp?.pageProviders === 'function') {
       consumerApp.pageProviders(pp)
@@ -1201,7 +1149,6 @@ function createRuntime() {
         container.get(module).catch((err: unknown) => {
           loadedModules.delete(cacheKey)
           if (err instanceof FgError || (err as any)?.code) {
-            // 带 code 的领域错误原样穿透，但同样纳入统一通知（P03：expose 拒绝可见）
             emitError({ remote: name, error: err as FgError })
             throw err
           }
@@ -1220,12 +1167,7 @@ function createRuntime() {
     try {
       ns = await loadedModules.get(cacheKey)
     } catch (err) {
-      if (opts?.fallbackModule) {
-        console.error(`[fulgurjs] 远程模块 "${spec}" 加载失败；使用配置的 fallbackModule。摘要：`, diagnosticMessage(err))
-        emitError({ remote: name, error: err as FgError })
-        return await opts.fallbackModule()
-      }
-      throw err
+      return fallbackOnError(err)
     }
     observe('afterLoadRemote', { remote: name, module, module_ns: ns })
     // MFU-009：加载到的模块没有任何导出——exposes 指向了不导出内容的文件（误导出/空文件）。
@@ -1250,154 +1192,8 @@ function createRuntime() {
     return acquireContainer(remote)
   }
 
-  async function preloadRemote(
-    spec: string,
-    opts: PreloadRemoteOptions = {},
-  ): Promise<void> {
-    const { remote: name, module } = parseSpec(spec)
-    const remote = remotes.get(name)
-    if (!remote) {
-      throw new FgError(ErrorCodes.REMOTE_UNKNOWN, `未知远程应用 "${name}"。请先注册该远程应用。`, { remote: name })
-    }
-    const mode = opts.mode ?? 'preload'
-    const waitForStylesheet = (link: HTMLLinkElement, href: string): Promise<void> => {
-      if (link.sheet) return Promise.resolve()
-      const pending = stylesheetLoads.get(link)
-      if (pending) return pending
-      const loaded = new Promise<void>((resolve) => {
-        const finish = () => {
-          link.removeEventListener('load', finish)
-          link.removeEventListener('error', failed)
-          resolve()
-        }
-        const failed = () => {
-          emitError({
-            remote: name,
-            error: new FgError(ErrorCodes.PRELOAD_FAILED, `远程应用 "${name}" 的样式资源加载失败：${href}。请检查文件是否存在以及跨域和缓存配置。`, {
-              remote: name,
-            }),
-          })
-          finish()
-        }
-        link.addEventListener('load', finish, { once: true })
-        link.addEventListener('error', failed, { once: true })
-        if (link.sheet) finish()
-      })
-      stylesheetLoads.set(link, loaded)
-      return loaded
-    }
-    const inject = (href: string, as: 'modulepreload' | 'style'): Promise<void> => {
-      if (typeof document === 'undefined') return Promise.resolve()
-      const rel = as === 'style' ? 'stylesheet' : 'modulepreload'
-      const link = document.createElement('link')
-      link.rel = rel
-      link.href = href
-      const existing = Array.from(document.getElementsByTagName('link')).find(
-        existing => existing.rel === rel && existing.href === link.href,
-      )
-      if (existing) {
-        // Only wait on stylesheets whose load event this runtime tracks; an unrelated existing
-        // link may have completed before listeners could be attached.
-        return as === 'style' && mode === 'preload'
-          ? (stylesheetLoads.get(existing) ?? Promise.resolve())
-          : Promise.resolve()
-      }
-      if (mode === 'prefetch') {
-        // prefetch 语义：低优先级，等浏览器空闲
-        ;(link as any).fetchPriority = 'low'
-      }
-      const loaded = as === 'style' ? waitForStylesheet(link, href) : Promise.resolve()
-      document.head.appendChild(link)
-      return as === 'style' && mode === 'preload' ? loaded : Promise.resolve()
-    }
-
-    const resolveAssetUrl = (asset: string) => {
-      const pageUrl = typeof document !== 'undefined' ? document.baseURI : undefined
-      const base = new URL(remote.entry, pageUrl || 'http://fulgurjs.invalid/')
-      // URL 相对基准 = entry 所在目录（manifest 契约）。entry 是文件（…/remoteEntry.js）时
-      // URL() 天然取其目录；entry 是目录形态（'/remote-a'，根相对配置）时补尾斜杠，
-      // 否则 'assets/x.js' 会被解析到站点根（404）。
-      if (!base.pathname.endsWith('/') && !base.pathname.split('/').pop()!.includes('.')) {
-        base.pathname += '/'
-      }
-      return new URL(asset, base).href
-    }
-
-    try {
-      if (remote.manifestUrl) {
-        let manifestPromise = remoteManifests.get(remote.manifestUrl)
-        if (!manifestPromise) {
-          // WP6：manifest fetch 带超时（不设超时的 fetch 可能让 preloadRemote 永久 pending）
-          manifestPromise = fetch(remote.manifestUrl, {
-            cache: 'no-cache',
-            signal: AbortSignal.timeout(8000),
-          }).then((res) => (res.ok ? res.json() : undefined))
-          remoteManifests.set(remote.manifestUrl, manifestPromise)
-          manifestPromise.then(
-            (manifest) => {
-              if (!manifest) remoteManifests.delete(remote.manifestUrl!)
-            },
-            () => remoteManifests.delete(remote.manifestUrl!),
-          )
-        }
-        const manifest = await manifestPromise
-        if (manifest) {
-          // WP4 契约：未知主版本拒绝消费（不静默当空 manifest），降级为仅预载 entry
-          const sv = (manifest as { schemaVersion?: unknown }).schemaVersion
-          if (typeof sv === 'number' && (!Number.isInteger(sv) || sv > 1)) {
-            emitError({
-              remote: name,
-              error: new FgError(ErrorCodes.PRELOAD_FAILED, `远程应用 "${name}" 的 manifest 协议版本为 ${String(sv)}，当前仅支持版本 1。请统一宿主和远程的插件版本。`, {
-                remote: name,
-              }),
-            })
-            await inject(remote.entry, 'modulepreload')
-            return
-          }
-          await inject(remote.entry, 'modulepreload')
-          const exposes = manifest.exposes
-          const entries: Array<[string, any]> = Array.isArray(exposes)
-            ? exposes
-                .filter((item: any) => item && typeof item === 'object')
-                .map((item: any) => [String(item.name ?? ''), item])
-            : exposes && typeof exposes === 'object'
-              ? Object.entries(exposes)
-              : []
-          const selected = module
-            ? entries.filter(([key, item]) => normalizeModuleName(String(item?.name ?? key)) === module)
-            : entries
-          const cssLoads: Promise<void>[] = []
-          for (const [, item] of selected) {
-            if (typeof item?.file === 'string') {
-              await inject(resolveAssetUrl(item.file), 'modulepreload')
-            }
-            if (Array.isArray(item?.css)) {
-              for (const css of item.css) {
-                if (typeof css !== 'string') continue
-                const loading = inject(resolveAssetUrl(css), 'style')
-                if (mode === 'preload') cssLoads.push(loading)
-              }
-            }
-          }
-          await Promise.all(cssLoads)
-          return
-        }
-      }
-      await inject(remote.entry, 'modulepreload')
-    } catch (err) {
-      // 预加载失败不阻断业务，仅上报
-      emitError({
-        remote: name,
-        error: new FgError(ErrorCodes.PRELOAD_FAILED, `远程应用 "${name}" 预加载失败。底层原因：${diagnosticMessage(err)}。请检查 manifest 和资源地址。`, {
-          remote: name,
-        }),
-      })
-    }
-  }
-
   // 调试出口：window.__FULGURJS_SCOPE__ / __FULGURJS_INFO__
-  const attachDebug = () => {
-    if (typeof window === 'undefined') return
+  if (typeof window !== 'undefined') {
     ;(window as any).__FULGURJS_SCOPE__ = shareScopeMap
     ;(window as any).__FULGURJS_INFO__ = {
       get remotes() {
@@ -1410,7 +1206,6 @@ function createRuntime() {
       errors: [] as unknown[],
     }
   }
-  attachDebug()
   // setup 状态变化不重挂 debug 对象：remotes getter 每次展开最新 debug（含 setup 字段）
 
   return {
@@ -1428,7 +1223,7 @@ function createRuntime() {
     loadRemote,
     getContainer,
     preloadRemote,
-    parseSpec,
+    parseSpec: parseRemoteSpec,
     clearSessionState,
     /** 适配器边界的观测上报入口（P03）：与运行时内部 emitError 同一通路、hook 与全页去重 */
     reportRemoteError: (info: { remote: string; error: unknown }) => { emitError(info as { remote: string; error: FgError }) },

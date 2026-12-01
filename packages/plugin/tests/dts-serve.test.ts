@@ -190,11 +190,33 @@ it('根目录外的真实导入变更也会自动重新生成，不依赖Vite根
 
 it('全局声明变更立即取消正在运行的编译，合并后重跑，不把取消写成TYP错误',async()=>{
   const p=cacheProject();const ambient=path.join(p.root,'src/auto-imports.d.ts');fs.writeFileSync(ambient,'declare const GeneratedValue:string')
+  const probeDir=path.join(p.root,'src');const probeFile=path.join(probeDir,'.watch-ready.tmp')
+  let markPluginWatchReady:(()=>void)|undefined
+  const pluginWatchReady=new Promise<void>(resolve=>{markPluginWatchReady=resolve})
+  const origWatch=fs.watch.bind(fs)
+  const watchSpy=vi.spyOn(fs,'watch').mockImplementation(((filename:fs.PathLike,options?:unknown,listener?:unknown)=>{
+    const cb=typeof options==='function'?options:listener
+    const wrapped=typeof cb==='function'?((event:string,name:string|Buffer|null)=>{
+      if(path.resolve(String(filename))===path.resolve(probeDir)&&(!name||String(name)==='.watch-ready.tmp'))markPluginWatchReady?.()
+      return (cb as (event:string,name:string|Buffer|null)=>void)(event,name)
+    }):cb
+    return typeof options==='function'?origWatch(filename,wrapped as fs.WatchListener<string>):origWatch(filename,options as fs.WatchOptions,wrapped as fs.WatchListener<string>)
+  }) as typeof fs.watch)
   const calls:DtsGenerateInput[]=[];let finish:((result:DtsGenerateResult)=>void)|undefined
   generate.mockImplementation((input:DtsGenerateInput)=>{calls.push(input);input.onAmbientInputs?.([ambient]);return new Promise<DtsGenerateResult>(resolve=>{finish=resolve;input.signal?.addEventListener('abort',()=>resolve({ok:false,diagnostics:['受控中止']}),{once:true})})})
-  const service=p.start();await vi.waitFor(()=>expect(calls).toHaveLength(1),{timeout:10000});fs.writeFileSync(ambient,'declare const GeneratedValue:number')
-  await vi.waitFor(()=>expect(calls).toHaveLength(2),{timeout:10000});expect(calls[0]!.signal?.aborted).toBe(true);expect(calls[1]!.signal?.aborted).toBe(false);expect(service.revision()).toBeNull();finish!(p.result)
-  await vi.waitFor(()=>expect(service.revision()).toBe(p.revision),{timeout:10000});expect(p.logs.join('\n')).not.toContain('TYP-001');service.dispose()
+  try{
+    const service=p.start();await vi.waitFor(()=>expect(calls).toHaveLength(1),{timeout:10000})
+    // 通过拦截插件自身的 fs.watch 回调，向同目录写入非 .d.ts 探针文件，确认插件自己的监听已就绪后再改写全局声明。
+    let probeCount=0
+    const probeTimer=setInterval(()=>{fs.writeFileSync(probeFile,String(++probeCount))},25)
+    try{
+      fs.writeFileSync(probeFile,String(++probeCount))
+      await Promise.race([pluginWatchReady,new Promise<never>((_,reject)=>setTimeout(()=>reject(new Error('插件目录监听器未在预期时间内收到探针事件')),3000))])
+    }finally{clearInterval(probeTimer);fs.rmSync(probeFile,{force:true})}
+    fs.writeFileSync(ambient,'declare const GeneratedValue:number')
+    await vi.waitFor(()=>expect(calls).toHaveLength(2),{timeout:10000});expect(calls[0]!.signal?.aborted).toBe(true);expect(calls[1]!.signal?.aborted).toBe(false);expect(service.revision()).toBeNull();finish!(p.result)
+    await vi.waitFor(()=>expect(service.revision()).toBe(p.revision),{timeout:10000});expect(p.logs.join('\n')).not.toContain('TYP-001');service.dispose()
+  }finally{watchSpy.mockRestore()}
 },25000)
 
 

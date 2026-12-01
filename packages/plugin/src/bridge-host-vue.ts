@@ -27,8 +27,8 @@ import {
   type BridgeApp,
 } from './bridge-core'
 import { diagnosticMessage } from './runtime/errors'
-import { bridgeHostError } from './bridge-errors'
-import { RoutingChannel, assertBridgeRoutingProtocol, type BridgeHostRouting } from './bridge-router-core'
+import { bridgeErrorViewCopy, bridgeHostError } from './bridge-errors'
+import { RoutingChannel, assertBridgeRoutingProtocol, bridgeRoutingKey, type BridgeHostRouting } from './bridge-router-core'
 import type { FgBridgeEntry, FgBridgeAppProps } from './remote-types'
 import type { FgTypeAuto } from '@fulgurjs/federation/internal/registry.js'
 
@@ -56,19 +56,6 @@ export interface VueBridgeAppOptions {
   sessionStorageKey?: string
 }
 
-const navIds = new WeakMap<object, number>()
-let nextNavId = 0
-/** routing prop 的绑定键：basePath + navigation 实例身份（同实例不重挂，换实例触发重建） */
-function routingKey(routing: BridgeHostRouting | undefined): string | undefined {
-  if (!routing) return undefined
-  const nav = routing.navigation
-  let id = 0
-  if (nav && typeof nav === 'object' && typeof nav.navigate === 'function') {
-    id = navIds.get(nav) ?? ++nextNavId
-    navIds.set(nav, id)
-  }
-  return routing.basePath + '|' + id
-}
 
 type BridgeStatus = 'idle' | 'pending' | 'ready' | 'error'
 
@@ -101,15 +88,11 @@ const BridgeErrorPlaceholder = /*#__PURE__*/ defineComponent({
       window.location.reload()
     }
     return () => {
-      const err = props.error as (Error & { code?: string }) | undefined
-      const code = err?.code ?? 'UNKNOWN'
-      const message = diagnosticMessage(props.error ?? 'unknown error')
+      const { code, title, message, hint } = bridgeErrorViewCopy(props.error, Boolean(props.retry))
       return h('div', { style: ERROR_STYLE, 'data-fulgurjs-error': code }, [
-        h('p', { style: 'margin:0 0 4px;font-weight:600' }, `桥接应用加载失败（错误码 ${code}）`),
+        h('p', { style: 'margin:0 0 4px;font-weight:600' }, title),
         h('p', { style: 'margin:0 0 8px;word-break:break-all' }, message),
-        h('p', { style: 'margin:0 0 10px' }, props.retry
-          ? '「重试加载」在当前页面重建挂载；若浏览器已缓存失败的模块，请用「刷新页面重试」——它会整页刷新（保留当前地址），未保存的页面状态会丢失。'
-          : '该容器已封锁（同页无法安全重挂），只能整页刷新恢复——点击「刷新页面重试」会重新加载页面（保留当前地址），未保存的页面状态会丢失。'),
+        h('p', { style: 'margin:0 0 10px' }, hint),
         h('div', { style: 'margin:0' }, [
           props.retry
             ? h('button', {
@@ -324,7 +307,7 @@ export function createVueBridgeAppWithLoader(loadRemote: LoadRemoteFn, automatic
         } else watch(() => props.sessionKey, () => { start() })
         // routing 配置变化：引用重建但键相同（normalized basePath + navigation）不重挂；
         // 启用/关闭/换前缀/换端口属于控制配置变化 → 旧代次作废重挂（旧监听器随通道销毁）
-        watch(() => routingKey(props.routing), (after, before) => {
+        watch(() => bridgeRoutingKey(props.routing), (after, before) => {
           if (after !== before) start()
         })
         // KeepAlive：缓存离页暂停通道写入（不抢占 URL、不销毁共享端口），激活重同步

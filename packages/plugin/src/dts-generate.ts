@@ -27,6 +27,19 @@ import { execFile } from 'node:child_process'
 import { TYPES_SCHEMA_VERSION, type DtsBundleIndex } from './dts-shared'
 import { nameVueDeclaration } from './dts-vue-display'
 import { displayPublicDataTypes } from './dts-type-display'
+import {
+  commonDirOf,
+  hasVueFilesUnderSources,
+  installHint,
+  loadTsContext,
+  makeResolver,
+  parseErrorFiles,
+  rawOptionsWithInherited,
+  resolveFromRoot,
+  resolveTypesEntries,
+  type TsModule,
+} from './dts-config'
+import { collectEmitted, emitJsonDeclarations, rewriteSpecifiers } from './dts-bundle'
 
 export interface DtsGenerateExpose {
   /** './Button'（公开暴露；内部 setup 入口由调用方过滤，不进 bundle） */
@@ -84,64 +97,6 @@ export interface DtsGenerateFail {
 }
 
 export type DtsGenerateResult = DtsGenerateOk | DtsGenerateFail
-
-type TsModule = typeof import('typescript')
-
-/** 从提供方工程解析指定包（typescript / vue-tsc）；npm 生态三种包管理器布局兼容 */
-function resolveFromRoot(root: string, pkg: string): string | null {
-  const req = createRequire(path.join(root, 'package.json'))
-  let resolved: string | null = null
-  for (const spec of [`${pkg}/package.json`, pkg]) {
-    try {
-      resolved = req.resolve(spec)
-      break
-    } catch { /* 尝试下一个形态 */ }
-  }
-  if (!resolved) return null
-  // 裸名解析可能落在包内文件（如旧版 vue-tsc 的 main=out/index.js）——向上爬升找包根
-  let dir = path.dirname(resolved)
-  for (let i = 0; i < 5 && !fs.existsSync(path.join(dir, 'package.json')); i++) {
-    const parent = path.dirname(dir)
-    if (parent === dir) return null
-    dir = parent
-  }
-  return fs.existsSync(path.join(dir, 'package.json')) ? dir : null
-}
-
-function installHint(root: string, pkg: string): string {
-  const pkgManager = (() => {
-    if (fs.existsSync(path.join(root, 'pnpm-lock.yaml'))) return 'pnpm'
-    if (fs.existsSync(path.join(root, 'yarn.lock'))) return 'yarn'
-    return 'npm'
-  })()
-  const devFlag = pkgManager === 'pnpm' ? '-D' : '--save-dev'
-  const run = pkgManager === 'npm' ? `npm install ${devFlag} ${pkg}` : `${pkgManager} add ${devFlag} ${pkg}`
-  return `请在提供方工程安装 ${pkg}（${run}）；它是声明生成工具，不进入浏览器运行时。`
-}
-
-/**
- * rawOptions（子配置原文）缺失的继承键从 parsed options 补齐——tsconfig 的 extends
- * 链解析结果只在 parsed.options 里，直接序列化 rawOptions 会丢掉父级 paths/baseUrl/
- * typeRoots 等关键解析配置。只合并**非枚举**键（parsed 里枚举键是数值，序列化会给
- * vue-tsc 报 TS5023/5024）；rawOptions 显式声明的键永远优先。
- */
-const INHERITABLE_KEYS = [
-  'paths', 'baseUrl', 'typeRoots', 'types', 'lib', 'rootDirs',
-  'allowImportingTsExtensions', 'useDefineForClassFields', 'esModuleInterop',
-  'allowSyntheticDefaultImports', 'allowJs', 'checkJs', 'skipLibCheck', 'strict',
-  'experimentalDecorators', 'emitDecoratorMetadata', 'verbatimModuleSyntax',
-  'isolatedModules', 'resolveJsonModule', 'jsxImportSource', 'allowUmdGlobalAccess',
-] as const
-
-function rawOptionsWithInherited(ctx: TsConfigContext): Record<string, unknown> {
-  const merged: Record<string, unknown> = { ...ctx.rawOptions }
-  for (const key of INHERITABLE_KEYS) {
-    if (merged[key] === undefined && ctx.compilerOptions[key] !== undefined) {
-      merged[key] = ctx.compilerOptions[key]
-    }
-  }
-  return merged
-}
 
 /**
  * 入口静态导入闭包（BFS）：沿 import/export 语句与 import() 之外的静态说明符解析。
@@ -234,181 +189,7 @@ function computeStaticClosure(
   return closure
 }
 
-/** 从编译器 stdout 解析出错文件集合（file(line,col): error TSxxxx；相对路径按 root 归一） */
-function parseErrorFiles(stdout: string, root: string): Set<string> {
-  const out = new Set<string>()
-  for (const line of stdout.split('\n')) {
-    const m = line.match(/^([^)(]+)\((\d+),(\d+)\): error TS/)
-    if (m) out.add(path.resolve(root, m[1]!.trim()))
-  }
-  return out
-}
 
-/**
- * 解析 compilerOptions.types 条目为具体 .d.ts 文件（相对路径/包子路径），并从
- * baseCo 中移除 types。条目形态两类：路径形态（相对 root 的 .d.ts / 目录）与包形态
- * （"vite/client" → node_modules/vite/client.d.ts）。解析失败的条目移除并记录诊断。
- */
-function resolveTypesEntries(root: string, baseCo: Record<string, unknown>, diagnostics: string[]): string[] {
-  const raw = baseCo.types
-  if (raw === undefined) return []
-  baseCo.types = []
-  if (!Array.isArray(raw)) return []
-  const req = createRequire(path.join(root, 'package.json'))
-  const out: string[] = []
-  for (const entry of raw) {
-    if (typeof entry !== 'string' || entry.length === 0) continue
-    const direct = [path.resolve(root, `${entry}.d.ts`), path.resolve(root, entry, 'index.d.ts'), path.resolve(root, 'node_modules', `${entry}.d.ts`), path.resolve(root, 'node_modules', entry, 'index.d.ts'), path.resolve(root, 'node_modules/@types', entry, 'index.d.ts')]
-    let hit = direct.find((c) => fs.existsSync(c))
-    if (!hit && !entry.startsWith('.') && !path.isAbsolute(entry)) {
-      try {
-        const r = req.resolve(entry)
-        for (const c of [r.replace(/\.js$/, '.d.ts'), `${r}.d.ts`, r]) {
-          if (c.endsWith('.d.ts') && fs.existsSync(c)) { hit = c; break }
-        }
-      } catch { /* 包形态解析失败 → 丢弃并记录 */ }
-    }
-    if (hit) out.push(hit)
-    else diagnostics.push(`compilerOptions.types 条目 "${entry}" 无法解析为类型文件，已从声明生成程序中排除（不影响应用构建）。`)
-  }
-  return out
-}
-
-/** 源码树里是否存在 .vue（有界扫描：src/ 优先，最多 2000 文件；找不到 src 扫根下一层） */
-function hasVueFilesUnderSources(root: string): boolean {
-  const scan = (dir: string, budget: { left: number }): boolean => {
-    if (budget.left <= 0) return false
-    let entries: fs.Dirent[]
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return false
-    }
-    for (const e of entries) {
-      if (e.name === 'node_modules' || e.name === '.git' || e.name === 'dist') continue
-      const p = path.join(dir, e.name)
-      budget.left -= 1
-      if (e.isFile() && e.name.endsWith('.vue')) return true
-      if (e.isDirectory() && scan(p, budget)) return true
-    }
-    return false
-  }
-  const srcDir = path.join(root, 'src')
-  return scan(fs.existsSync(srcDir) ? srcDir : root, { left: 2000 })
-}
-
-/** 工程文件公共目录（bundle 布局的 rootDir；避免只用 entries 时目录塌缩） */
-function commonDirOf(files: string[]): string {
-  if (files.length === 0) return ''
-  let dir = path.dirname(files[0]!)
-  for (const f of files) {
-    const rel = path.relative(dir, f)
-    if (rel.startsWith('..')) {
-      const parts = path.dirname(f).split(path.sep)
-      const cur = dir.split(path.sep)
-      let i = 0
-      while (i < parts.length && i < cur.length && parts[i] === cur[i]) i++
-      dir = parts.slice(0, i).join(path.sep) || path.sep
-    }
-  }
-  return dir
-}
-
-interface TsConfigContext {
-  ts: TsModule
-  compilerOptions: import('typescript').CompilerOptions
-  /** tsconfig 文件里的**原始** compilerOptions JSON——vue-tsc 临时配置必须写它：
-   * 解析后的 parsed.options 含枚举数值（target: 99）与内部键（pathsBasePath），直接
-   * 序列化会让 vue-tsc 报 TS5023/TS5024（原型外实测）。 */
-  rawOptions: Record<string, unknown>
-  /** 工程全部输入文件（绝对路径，非 .d.ts）——rootDir 与 vue 需求判定用 */
-  projectFiles: string[]
-  /** 工程自身的 ambient 声明输入（.d.ts，绝对路径）——Jeecg 系工程的全局类型
-   * （Recordable/auto-imports 等）都在这里；声明闭包程序必须含它们，
-   * 否则声明 emit 报 TS40xx private name（MESZC bpm 实测） */
-  ambientInputs: string[]
-  tsconfigFile: string | null
-}
-
-/** 读取并解析工程 tsconfig（无 tsconfig 时合成最小默认——JS/JSDoc 暴露项场景） */
-function loadTsContext(root: string, ts: TsModule, diagnostics: string[], readFile = ts.sys.readFile, observedHost: Partial<import('typescript').ModuleResolutionHost> = {}): TsConfigContext | null {
-  const tsconfigFile = ts.findConfigFile(root, observedHost.fileExists ?? ts.sys.fileExists, 'tsconfig.json')
-  if (!tsconfigFile) {
-    const defaults = {
-      target: 'ES2022',
-      module: 'ESNext',
-      moduleResolution: 'bundler',
-      strict: false,
-      allowJs: true,
-      checkJs: false,
-      esModuleInterop: true,
-      skipLibCheck: true,
-    }
-    return {
-      ts,
-      rawOptions: defaults,
-      ambientInputs: [],
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.ESNext,
-        moduleResolution: ts.ModuleResolutionKind.Bundler,
-        strict: false,
-        allowJs: true,
-        checkJs: false,
-        esModuleInterop: true,
-        skipLibCheck: true,
-      },
-      projectFiles: [],
-      tsconfigFile: null,
-    }
-  }
-  const raw = ts.readConfigFile(tsconfigFile, readFile)
-  if (raw.error) {
-    diagnostics.push(`tsconfig 解析失败（${tsconfigFile}）：${ts.flattenDiagnosticMessageText(raw.error.messageText, ' ')}`)
-    return null
-  }
-  // 原生 TS 的目录扫描不认识 .vue。纯 SFC 工程不能被误判为 TS18003「没有输入」；
-  // 这里只登记扩展名，具体 SFC 解析和声明检查仍由提供方 vue-tsc 完成。
-  const parsed = ts.parseJsonConfigFileContent(raw.config, { ...ts.sys, ...observedHost, readFile, useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames }, path.dirname(tsconfigFile), undefined, undefined, undefined, [
-    { extension: '.vue', isMixedContent: true, scriptKind: ts.ScriptKind.Deferred },
-  ])
-  const co: import('typescript').CompilerOptions = { ...parsed.options }
-  if (typeof co.baseUrl === 'string' && !path.isAbsolute(co.baseUrl)) {
-    co.baseUrl = path.resolve(path.dirname(tsconfigFile), co.baseUrl)
-  }
-  if (parsed.errors.length > 0) {
-    const fatal = parsed.errors.filter((e) => e.category === ts.DiagnosticCategory.Error)
-    if (fatal.length > 0) {
-      diagnostics.push(
-        `tsconfig 存在解析错误（${tsconfigFile}）：` +
-        fatal.slice(0, 5).map((e) => ts.flattenDiagnosticMessageText(e.messageText, ' ')).join('；'),
-      )
-      return null
-    }
-  }
-  return {
-    ts,
-    compilerOptions: co,
-    rawOptions: (raw.config.compilerOptions ?? {}) as Record<string, unknown>,
-    projectFiles: parsed.fileNames.filter((f) => !f.endsWith('.d.ts')),
-    ambientInputs: parsed.fileNames.filter((f) => f.endsWith('.d.ts') && !f.includes(`${path.sep}node_modules${path.sep}`)),
-    tsconfigFile,
-  }
-}
-
-/** 解析入口/依赖说明符到绝对源文件（paths alias / 相对 / node_modules 都走 TS 语义） */
-function makeResolver(ts: TsModule, co: Record<string, unknown>, readFile = ts.sys.readFile, observedHost: Partial<import('typescript').ModuleResolutionHost> = {}, root = ts.sys.getCurrentDirectory()) {
-  const cache = ts.createModuleResolutionCache(root, file => ts.sys.useCaseSensitiveFileNames ? file : file.toLowerCase(), co as import('typescript').CompilerOptions)
-  return (spec: string, fromFile: string): { resolved: string; fromNodeModules: boolean } | null => {
-    const exists = observedHost.fileExists ?? ts.sys.fileExists
-    const host = { ...ts.sys, ...observedHost, readFile, fileExists: (file: string) => exists(file) || (file.endsWith('.vue.ts') && exists(file.slice(0, -3))) }
-    const r = ts.resolveModuleName(spec, fromFile, co as never, host, cache)
-    let resolved = r.resolvedModule?.resolvedFileName
-    if (resolved?.endsWith('.vue.ts') && ts.sys.fileExists(resolved.slice(0, -3))) resolved = resolved.slice(0, -3)
-    if (!resolved) return null
-    return { resolved, fromNodeModules: resolved.includes(`${path.sep}node_modules${path.sep}`) }
-  }
-}
 
 /**
  * 生成声明 bundle。所有失败都走 ok:false + diagnostics（人读文案含修法）；
@@ -958,27 +739,7 @@ async function generateTypesBundleOnce(input: DtsGenerateInput): Promise<DtsGene
     if (file.endsWith('.d.ts')) emitted.set(file, input.contractOnly ? (readGenerationFile(file) ?? '') : fs.readFileSync(file, 'utf8'))
   }
   if (boundary?.errors.size) return { ok: false, diagnostics: [...boundary.errors] }
-  // JSON 没有独立的 declaration emit，但它可以出现在公开类型中（typeof config）。
-  // 用提供方的 TypeScript checker 保留真实结构，不把它误判为 emitSkipped，
-  // 也不把 package.json 等运行时数据复制进公开类型包。
-  const jsonFiles = [...closure].filter(file => file.endsWith('.json'))
-  if (jsonFiles.length) {
-    const jsonProgram = ts.createProgram(jsonFiles, {
-      resolveJsonModule: true, module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.NodeJs, types: [], skipLibCheck: true,
-    })
-    const checker = jsonProgram.getTypeChecker()
-    for (const file of jsonFiles) {
-      const source = jsonProgram.getSourceFile(file)
-      const first = source?.statements[0]
-      if (!first || !ts.isExpressionStatement(first)) continue
-      // JSON 根节点也可能是字符串/数字/布尔值；与对象字段一样展开为结构类型，
-      // 避免把根字面量的运行时值写入公开声明。
-      const type = checker.getBaseTypeOfLiteralType(checker.getTypeAtLocation(first.expression))
-      const shape = checker.typeToString(type, first, ts.TypeFormatFlags.NoTruncation)
-      emitted.set(file, `declare const value: ${shape};\nexport default value;\n`)
-    }
-  }
+  emitJsonDeclarations(ts, closure, emitted)
 
   if (signal?.aborted) return { ok: false, diagnostics: ['声明生成被中止。'] }
   if (emitted.size === 0) {
@@ -1081,183 +842,4 @@ async function generateTypesBundleOnce(input: DtsGenerateInput): Promise<DtsGene
     ...(timingsEnabled ? { timings: { parent: { ...timings }, ...(childTimings ? { child: childTimings } : {}) } } : {}),
     ...(graph ? { graph } : {}),
   }
-}
-
-/** 收集 emit 产物 → { 绝对源文件 → 声明文本 }（.vue → .vue.d.ts；.ts/.tsx → .d.ts）。
- * 只收入口静态闭包内的文件——程序级其他文件（动态导入类型边）的声明不进 bundle。 */
-function collectEmitted(ts: TsModule, outDir: string, rootDir: string, out: Map<string, string>, closure: Set<string>): void {
-  const walk = (dir: string): string[] =>
-    fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
-      const p = path.join(dir, d.name)
-      return d.isDirectory() ? walk(p) : [p]
-    })
-  if (!fs.existsSync(outDir)) return
-  for (const file of walk(outDir)) {
-    if (!file.endsWith('.d.ts')) continue
-    const rel = path.relative(outDir, file)
-    const srcRel = rel.endsWith('.vue.d.ts') ? rel.replace(/\.d\.ts$/, '') : rel.replace(/\.d\.ts$/, '.ts')
-    let srcAbs = path.join(rootDir, srcRel)
-    if (!out.has(srcAbs) && !fs.existsSync(srcAbs)) {
-      // .tsx/.jsx 源：.d.ts 同名（尝试相邻扩展）
-      for (const ext of ['.tsx', '.jsx', '.mts', '.cts', '.js']) {
-        const candidate = path.join(rootDir, rel.replace(/\.d\.ts$/, ext))
-        if (fs.existsSync(candidate)) { srcAbs = candidate; break }
-      }
-    }
-    if (!closure.has(srcAbs)) continue
-    out.set(srcAbs, fs.readFileSync(file, 'utf8'))
-  }
-  void ts
-}
-
-/**
- * 说明符重写（AST 级）：import/export/import() 中——
- * - 相对或 paths alias 且解析到闭包内源文件 → bundle 内相对路径（去 .d.ts 后缀）；
- * - 裸包名（vue/react/…）→ 保留并登记 externals；
- * - 相对说明符解析失败 → 诊断（闭包不完整）。
- */
-function rewriteSpecifiers(
-  ts: TsModule,
-  text: string,
-  srcAbs: string,
-  srcToRel: Map<string, string>,
-  resolver: (spec: string, from: string) => { resolved: string; fromNodeModules: boolean } | null,
-  externals: Set<string>,
-  root: string,
-  diagnostics: string[],
-  onDependency: (declaration: string) => void,
-): string | null {
-  const declRel = srcToRel.get(srcAbs)!
-  let failed = false
-  const fail = (spec: string): null => {
-    failed = true
-    diagnostics.push(
-      `声明依赖不完整：${path.relative(root, srcAbs)} 的导入 "${spec}" 无法解析到工程内文件。` +
-      '请检查 tsconfig paths/include 是否覆盖该依赖。',
-    )
-    return null
-  }
-  const resolveTarget = (spec: string): string | null => {
-    if (!spec.startsWith('.')) {
-      const r = resolver(spec, srcAbs)
-      if (!r || r.fromNodeModules) return null // 外部包
-      let resolved = r.resolved
-      if (resolved.endsWith('.d.ts')) {
-        const candidates = [resolved.replace(/\.d\.ts$/, '.ts'), resolved.replace(/\.d\.ts$/, '.tsx'), resolved.replace(/\.d\.ts$/, '.vue')]
-        resolved = candidates.find((c) => srcToRel.has(c)) ?? resolved
-      }
-      const target = srcToRel.get(resolved)
-      if (!target) return fail(spec)
-      onDependency(target)
-      return target
-    }
-    const r = resolver(spec, srcAbs)
-    if (!r || r.fromNodeModules) return fail(spec)
-    let resolved = r.resolved
-    if (resolved.endsWith('.d.ts')) {
-      const candidates = [resolved.replace(/\.d\.ts$/, '.ts'), resolved.replace(/\.d\.ts$/, '.tsx'), resolved.replace(/\.d\.ts$/, '.vue')]
-      resolved = candidates.find((c) => srcToRel.has(c)) ?? resolved
-    }
-    const target = srcToRel.get(resolved)
-    if (!target) return fail(spec)
-    onDependency(target)
-    return target
-  }
-  // bundle 内相对导入：说明符去 .d.ts 后缀（bundler/NodeNext 均按声明解析规则命中）
-  const rewriteTo = (targetRel: string): string => {
-    const fromDir = path.posix.dirname(declRel)
-    const toNoExt = targetRel.replace(/\.d\.ts$/, '')
-    let rel = path.posix.relative(fromDir, toNoExt)
-    if (!rel.startsWith('.')) rel = `./${rel}`
-    return rel
-  }
-
-  const sfile = ts.createSourceFile(declRel, text, ts.ScriptTarget.Latest, true)
-  // reference path 是声明依赖；它的路径不能沿用源码位置。
-  const referenceEdits: Array<{ start: number; end: number; text: string }> = []
-  for (const ref of sfile.referencedFiles) {
-    const spec = ref.fileName.startsWith('.') ? ref.fileName : `./${ref.fileName}`
-    const target = resolveTarget(spec)
-    if (!target) return fail(spec)
-    referenceEdits.push({ start: ref.pos, end: ref.end, text: rewriteTo(target) + '.d.ts' })
-  }
-  for (const ref of sfile.typeReferenceDirectives) {
-    const spec = ref.fileName
-    externals.add(spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]!)
-  }
-  // 先保持节点偏移不变完成 import 重写，最后单独改文件头的 reference。
-  let out = ''
-  let pos = 0
-  const emitRange = (node: { getStart(s: unknown): number; getEnd(): number }, replacement?: string): void => {
-    const s = sfile as unknown as import('typescript').SourceFile
-    if (pos < node.getStart(s)) out += text.slice(pos, node.getStart(s))
-    if (replacement !== undefined) out += replacement
-    pos = node.getEnd()
-  }
-  for (const stmt of sfile.statements) {
-    const specNode: import('typescript').StringLiteral | null =
-      ((ts.isImportDeclaration(stmt) || ts.isExportDeclaration(stmt)) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier))
-        ? stmt.moduleSpecifier
-        : (ts.isImportEqualsDeclaration(stmt) && ts.isExternalModuleReference(stmt.moduleReference) && ts.isStringLiteral(stmt.moduleReference.expression))
-          ? stmt.moduleReference.expression
-          : null
-    if (specNode) {
-      const spec = specNode.text
-      // Style side effects have no declaration contract or runtime role in a type bundle.
-      if (ts.isImportDeclaration(stmt) && !stmt.importClause && /\.(?:css|less|scss|sass|styl|stylus)(?:[?#].*)?$/.test(spec)) {
-        emitRange(stmt, '')
-        continue
-      }
-      const targetRel = resolveTarget(spec)
-      if (targetRel) {
-        emitRange(specNode, JSON.stringify(rewriteTo(targetRel)))
-        out += text.slice(pos, stmt.getEnd())
-        pos = stmt.getEnd()
-      } else if (spec.startsWith('.')) {
-        return fail(spec)
-      } else {
-        // scoped 包名取前两段（@scope/name）；判断必须用 startsWith——split[0] 对
-        // scoped 包是 '@scope' 而非 '@'（实测曾把 @fulgurjs/federation 拆成 @fulgurjs）
-        externals.add(spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]!)
-        if (pos < stmt.getEnd()) { out += text.slice(pos, stmt.getEnd()); pos = stmt.getEnd() }
-      }
-      continue
-    }
-    if (pos < stmt.getEnd()) {
-      if (pos < stmt.getStart(sfile)) out += text.slice(pos, stmt.getStart(sfile))
-      out += text.slice(stmt.getStart(sfile), stmt.getEnd())
-      pos = stmt.getEnd()
-    }
-  }
-  out += text.slice(pos)
-
-  // 重新解析声明，只处理真实 import 类型节点；注释/字符串中的示例不是依赖。
-  const rewrittenFile = ts.createSourceFile(declRel, out, ts.ScriptTarget.Latest, true)
-  const edits: Array<{ start: number; end: number; text: string }> = []
-  const visit = (node: import('typescript').Node): void => {
-    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
-      const literal = node.argument.literal
-      const spec = literal.text
-      const viaResolver = spec.startsWith('.') ? null : resolver(spec, srcAbs)
-      const isAlias = viaResolver !== null && !viaResolver.fromNodeModules
-      if (!spec.startsWith('.') && !isAlias) {
-        const segments = spec.split('/')
-        externals.add(spec.startsWith('@') ? segments.slice(0, 2).join('/') : segments[0]!)
-      } else {
-        const targetRel = resolveTarget(spec)
-        if (targetRel) edits.push({ start: literal.getStart(rewrittenFile), end: literal.end, text: JSON.stringify(rewriteTo(targetRel)) })
-      }
-    }
-    ts.forEachChild(node, visit)
-  }
-  visit(rewrittenFile)
-  if (failed) return null
-  for (const edit of edits.sort((a, b) => b.start - a.start)) {
-    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end)
-  }
-
-  for (const edit of referenceEdits.sort((a, b) => b.start - a.start)) {
-    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end)
-  }
-  return out
 }

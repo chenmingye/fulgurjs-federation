@@ -161,6 +161,21 @@ export function acquireRoutingPrefix(basePath: string, spec: string): () => void
   }
 }
 
+const routingNavIds = new WeakMap<object, number>()
+let nextRoutingNavId = 0
+
+/** 桥接宿主 routing prop 的绑定键：basePath + navigation 实例身份（同实例不重挂，换实例触发重建） */
+export function bridgeRoutingKey(routing: BridgeHostRouting | undefined): string | undefined {
+  if (!routing) return undefined
+  const nav = routing.navigation
+  let id = 0
+  if (nav && typeof nav === 'object' && typeof nav.navigate === 'function') {
+    id = routingNavIds.get(nav) ?? ++nextRoutingNavId
+    routingNavIds.set(nav, id)
+  }
+  return routing.basePath + '|' + id
+}
+
 /** 子应用契约的路由协议校验（宿主启用 routing 时必须声明 { routing: { protocol: 1 } }；MFU-031） */
 export function assertBridgeRoutingProtocol(spec: string, contract: unknown): void {
   const r = (contract as { routing?: { protocol?: unknown } } | null | undefined)?.routing

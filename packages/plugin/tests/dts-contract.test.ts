@@ -278,9 +278,9 @@ it.each(['vue-tsc-legacy','vue-tsc-v2'])('%s真实旧工具支持投影、实际
   const options={root,exposes:[{name:'./Form',import:'./src/Form.vue'}],pluginVersion:'matrix',dts:true} as import('../src/options').NormalizedOptions
   const logs:string[]=[];const services:Array<ReturnType<typeof createDevTypesServer>>=[];const start=()=>{const service=createDevTypesServer(options,{log:s=>logs.push(s),warn:s=>logs.push(s)});services.push(service);return service}
   try{
-    const first=start();await vi.waitFor(()=>expect(first.revision(),logs.join('\n')).not.toBeNull(),{timeout:20000});const revision=first.revision();expect(fs.existsSync(typesCachePath(root))).toBe(true)
-    fs.writeFileSync(external,'export interface Model{id:number}');await vi.waitFor(()=>expect(first.revision(),logs.join('\n')).not.toBe(revision),{timeout:20000});await vi.waitFor(()=>expect(first.isGenerating()).toBe(false),{timeout:20000});expect(first.revision()).not.toBeNull();const index=JSON.parse(first.servePath('/@fulgurjs-types/index.json')!.body);expect(Object.keys(index.files).map(file=>first.servePath('/@fulgurjs-types/'+file)!.body).join('\n')).toContain('id: number');first.dispose();logs.length=0
-    const second=start();await vi.waitFor(()=>expect(logs.join('\n')).toContain('类型缓存命中'),{timeout:20000});expect(second.revision()).not.toBeNull()
+    const first=start();await vi.waitFor(()=>expect(first.revision(),logs.join('\n')).not.toBeNull(),{timeout:20000});await vi.waitFor(()=>expect(first.isGenerating()).toBe(false),{timeout:20000});const revision=first.revision();expect(fs.existsSync(typesCachePath(root))).toBe(true)
+    fs.writeFileSync(external,'export interface Model{id:number}');await vi.waitFor(()=>expect(first.revision(),logs.join('\n')).not.toBe(revision),{timeout:20000});await vi.waitFor(()=>expect(first.isGenerating()).toBe(false),{timeout:20000});expect(first.revision()).not.toBeNull();const index=JSON.parse(first.servePath('/@fulgurjs-types/index.json')!.body);expect(Object.keys(index.files).map(file=>first.servePath('/@fulgurjs-types/'+file)!.body).join('\n')).toContain('id: number');const firstLogs=logs.join('\n');first.dispose();logs.length=0
+    const second=start();await vi.waitFor(()=>expect(logs.join('\n'),`first:\n${firstLogs}\nsecond:\n${logs.join('\n')}`).toContain('类型缓存命中'),{timeout:20000});expect(second.revision()).not.toBeNull()
   }finally{for(const service of services)service.dispose()}
 },65000)
 

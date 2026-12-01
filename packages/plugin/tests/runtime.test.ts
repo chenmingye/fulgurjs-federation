@@ -711,3 +711,21 @@ it('分批注册运行时扩展只初始化一次，观察回调按顺序且各�
     warn.mockRestore()
   }
 })
+
+it('window.__FULGURJS_INFO__ 保留 remotes getter 与初始空 errors 数组', async () => {
+  const prevWindow = (globalThis as any).window
+  const fakeWindow: Record<string, unknown> = {}
+  ;(globalThis as any).window = fakeWindow
+  try {
+    const rt = await fresh()
+    const info = fakeWindow.__FULGURJS_INFO__ as { remotes: Record<string, unknown>; errors: unknown[] }
+    expect(info).toBeDefined()
+    expect(Array.isArray(info.errors)).toBe(true)
+    expect(info.errors).toEqual([])
+    rt.registerRemote({ name: 'debugRemote', entry: 'https://example.test/remoteEntry.js?token=secret' })
+    expect(info.remotes.debugRemote).toMatchObject({ entry: 'https://example.test/remoteEntry.js', status: 'idle' })
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as any).window
+    else (globalThis as any).window = prevWindow
+  }
+})
