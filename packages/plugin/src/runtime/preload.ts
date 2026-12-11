@@ -11,7 +11,10 @@ export interface PreloadRemoteTarget {
   name: string
   entry: string
   manifestUrl?: string
+  timeout?: number
 }
+
+const DEFAULT_STYLE_TIMEOUT = 15000
 
 export function normalizeModuleName(m: string): string {
   if (!m) return ''
@@ -29,9 +32,11 @@ export function createPreloadRemote(
   emitError: (info: { remote: string; error: FgError }) => void,
 ) {
   const remoteManifests = new Map<string, Promise<any | undefined>>()
-  const stylesheetLoads = new WeakMap<HTMLLinkElement, Promise<void>>()
+  const styleInflight = new Map<string, Promise<void>>()
+  const styleLoaded = new Set<string>()
+  const styleFails = new Map<string, number>()
 
-  return async function preloadRemote(
+  const preloadRemote = async function preloadRemote(
     spec: string,
     opts: PreloadRemoteOptions = {},
   ): Promise<void> {
@@ -41,28 +46,43 @@ export function createPreloadRemote(
       throw new FgError(ErrorCodes.REMOTE_UNKNOWN, `未知远程应用 "${name}"。请先注册该远程应用。`, { remote: name })
     }
     const mode = opts.mode ?? 'preload'
+    const timeoutMs = remote.timeout ?? DEFAULT_STYLE_TIMEOUT
     const failPreload = (msg: string): void => {
       emitError({ remote: name, error: new FgError(ErrorCodes.PRELOAD_FAILED, msg, { remote: name }) })
     }
-    const waitForStylesheet = (link: HTMLLinkElement, href: string): Promise<void> => {
-      if (link.sheet) return Promise.resolve()
-      const pending = stylesheetLoads.get(link)
-      if (pending) return pending
+    const waitForStylesheet = (link: HTMLLinkElement, canonicalHref: string, reqHref: string): Promise<void> => {
+      if (link.sheet) {
+        styleLoaded.add(canonicalHref)
+        return Promise.resolve()
+      }
       const loaded = new Promise<void>((resolve) => {
-        const finish = () => {
-          link.removeEventListener('load', finish)
-          link.removeEventListener('error', failed)
+        let done = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const settle = (errMsg?: string) => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          link.removeEventListener('load', onLoad)
+          link.removeEventListener('error', onError)
+          if (styleInflight.get(canonicalHref) === loaded) styleInflight.delete(canonicalHref)
+          if (errMsg) {
+            styleFails.set(canonicalHref, (styleFails.get(canonicalHref) ?? 0) + 1)
+            if (link.remove) link.remove()
+            else link.parentNode?.removeChild(link)
+            failPreload(errMsg)
+          } else {
+            styleLoaded.add(canonicalHref)
+          }
           resolve()
         }
-        const failed = () => {
-          failPreload(`远程应用 "${name}" 的样式资源加载失败：${href}。请检查文件是否存在以及跨域和缓存配置。`)
-          finish()
-        }
-        link.addEventListener('load', finish, { once: true })
-        link.addEventListener('error', failed, { once: true })
-        if (link.sheet) finish()
+        const onLoad = () => settle()
+        const onError = () => settle(`远程应用 "${name}" 的样式资源加载失败：${reqHref}。请检查文件是否存在以及跨域和缓存配置。`)
+        link.addEventListener('load', onLoad, { once: true })
+        link.addEventListener('error', onError, { once: true })
+        if (link.sheet) return settle()
+        timer = setTimeout(() => settle(`远程应用 "${name}" 的样式资源等待超过 ${timeoutMs} 毫秒：${reqHref}。`), timeoutMs)
       })
-      stylesheetLoads.set(link, loaded)
+      styleInflight.set(canonicalHref, loaded)
       return loaded
     }
     const inject = (href: string, as: 'modulepreload' | 'style'): Promise<void> => {
@@ -71,18 +91,24 @@ export function createPreloadRemote(
       const link = document.createElement('link')
       link.rel = rel
       link.href = href
+      const canonicalHref = link.href
+      if (as === 'style') {
+        if (styleLoaded.has(canonicalHref)) return Promise.resolve()
+        const inflight = styleInflight.get(canonicalHref)
+        if (inflight) return mode === 'preload' ? inflight : Promise.resolve()
+      }
       const existing = Array.from(document.getElementsByTagName('link')).find(
-        (el) => el.rel === rel && el.href === link.href,
+        (el) => el.rel === rel && el.href === canonicalHref,
       )
-      if (existing) {
-        return as === 'style' && mode === 'preload'
-          ? (stylesheetLoads.get(existing) ?? Promise.resolve())
-          : Promise.resolve()
+      if (existing) return Promise.resolve()
+      if (as === 'style') {
+        const fails = styleFails.get(canonicalHref) ?? 0
+        if (fails > 0) link.href = `${href}${href.includes('?') ? '&' : '?'}fulgurjs_retry=${fails}`
       }
       if (mode === 'prefetch') {
         ;(link as any).fetchPriority = 'low'
       }
-      const loaded = as === 'style' ? waitForStylesheet(link, href) : Promise.resolve()
+      const loaded = as === 'style' ? waitForStylesheet(link, canonicalHref, link.href) : Promise.resolve()
       document.head.appendChild(link)
       return as === 'style' && mode === 'preload' ? loaded : Promise.resolve()
     }
@@ -154,4 +180,10 @@ export function createPreloadRemote(
       failPreload(`远程应用 "${name}" 预加载失败。底层原因：${diagnosticMessage(err)}。请检查 manifest 和资源地址。`)
     }
   }
+
+  return Object.assign(preloadRemote, {
+    invalidateManifest(manifestUrl?: string) {
+      if (manifestUrl) remoteManifests.delete(manifestUrl)
+    },
+  })
 }

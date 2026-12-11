@@ -7,7 +7,7 @@
 | Dimension | Supported range | Notes |
 |---|---|---|
 | Vite | The 5 / 6 / 7 / 8 series from 5.1 | Supported majors do not mean every patch or business project has been tested. See [.github/workflows/ci.yml](../../../.github/workflows/ci.yml) for configured coverage and the corresponding commit CI logs for actual results; satisfy framework-plugin compatibility too |
-| Node.js | Plugin itself ≥ 18; **Vite 7/8 requires 20.19+ or 22.12+** | Node cannot be chosen by the plugin's minimum version alone; template projects validate against `engines.node` (≥ 20.19.0) |
+| Node.js | Plugin itself ≥ 18; **Vite 7/8 requires 20.19+ or 22.12+** | Node cannot be chosen by the plugin's minimum version alone; see the Node × Vite matrix below; template projects validate against `engines.node` (≥ 20.19.0) |
 | Vue | 3.2+ (browser side) | Ordinary projects have zero vue-router dependency; URL sync references vue-router on demand |
 | vue-router | 4.1 – 5.x | Used only by URL sync (`createVueBridgeNavigation`/`connectVueBridgeRouter`); history and hash modes both work |
 | React | 18 / 19 (browser side) | Ordinary projects have zero react-router-dom dependency; react-dom and React versions must be compatible |
@@ -15,6 +15,17 @@
 | Browser baseline | Chrome 108+ | Needs the corresponding ESM, dynamic import, and top-level await support |
 | Build target | A real browser target supporting TLA, usually es2022 | Omitted target becomes es2022; incompatible explicit targets may produce diagnostics or bundler errors. target does not polyfill business dependencies or establish browser acceptance |
 | Platform scope | macOS and Linux (CI) tested | The template launcher has Windows fallback paths but they are unverified |
+
+### Node × Vite support matrix and CI coverage
+
+| Vite major | Official Vite minimum Node | Plugin declaration | CI continuous verification & scope |
+|---|---|---|---|
+| **Vite 5.1+** (early compat line) | `^18.0.0 \|\| >=20.0.0` | `peerDependencies.vite: ">=5.1.0"`, `engines.node: ">=18"` | `node-vite-compat`: `Node 18.20.8 + Vite 5.1.8` (formal tarball install, build, host/remote start & browser remote load); `vite5`: `Node 24 + Vite 5.1.8` full dev/fault/bridge/router e2e |
+| **Vite 6.x** (stable compat line) | `^18.0.0 \|\| ^20.0.0 \|\| >=22.0.0` | Same as above | `node-vite-compat`: `Node 18.20.8 + Vite 6.4.3` (formal tarball install & host/remote load); `e2e` / `prod-e2e` / `bridge-versions`: `Node 24 + Vite 6.4.3` full dev + prod e2e |
+| **Vite 7.x** | `^20.19.0 \|\| >=22.12.0` | Same as above (constrained by Vite 7 itself; Node 18 unsupported) | `node-vite-compat`: `Node 20.19.0 + Vite 7.3.6` (formal tarball install & host/remote load); `e2e`: `Node 24 + Vite 7.3.6` full dev/fault/bridge/router e2e |
+| **Vite 8.x** (recommended line) | `^20.19.0 \|\| >=22.12.0` | Same as above (constrained by Vite 8 itself; all 5 templates require `engines.node >= 20.19.0`) | `node-vite-compat`: `Node 20.19.0 + Vite 8.3.2` (formal tarball install & host/remote load); `e2e` / `prod-e2e` / `bridge-versions`: `Node 24 + Vite 8.3.2` full dev + prod e2e |
+
+> Note: Playwright itself requires Node ≥ 20, so the `Node 18` smoke checks launch headless Chrome/Chromium directly to verify browser remote module loading; the plugin itself has no Node 18 restriction.
 
 ## Supported capability surface
 

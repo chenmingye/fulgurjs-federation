@@ -173,6 +173,8 @@ const SETUP_META_KEY = '__fulgurjsSetup'
 const APP_CONTEXT_GLOBAL_KEY = '__FULGURJS_APP_CONFIG__'
 
 interface RemoteInternal extends Omit<RemoteConfig, 'breaker'> {
+  /** 同名远程目标变更时递增，用于隔离旧代次的模块缓存、生命周期与迟到结果 */
+  generation: number
   state: 'idle' | 'loading' | 'loaded' | 'failed'
   container?: any
   containerPromise?: Promise<any>
@@ -186,6 +188,8 @@ interface RemoteInternal extends Omit<RemoteConfig, 'breaker'> {
   /** entry URL 的连续失败计数：浏览器 module map 会缓存 import 失败（同 URL 再 import 直接
    *  拒绝且零网络请求），失败后的下一次尝试必须变更 URL（fulgurjs_retry query）才能真重试 */
   entryFailCounts: Map<string, number>
+  /** 归属本目标代次的 setup/onSession 生命周期状态 */
+  lifecycle: LifecycleState
   debug: RemoteDebugInfo
 }
 
@@ -243,14 +247,8 @@ function createRuntime() {
   }
 
   // ── setup/onSession 生命周期（§3.3.1）───────────────────────────────────────
-  const lifecycleStates = new Map<string, LifecycleState>()
   /** setup/onSession 同步执行段标记：该段内对同一远程的 loadRemote 即自递归（MFU-014） */
   let lifecycleSyncRemote: string | undefined
-  const lifecycleOf = (name: string): LifecycleState => {
-    let st = lifecycleStates.get(name)
-    if (!st) lifecycleStates.set(name, (st = {}))
-    return st
-  }
   const currentAppContext = (): Record<string, any> =>
     ((globalThis as any)[APP_CONTEXT_GLOBAL_KEY] ?? {}) as Record<string, any>
 
@@ -409,7 +407,7 @@ function createRuntime() {
   async function ensureLifecycle(remote: RemoteInternal, container: any): Promise<void> {
     const setupKey = container?.[SETUP_META_KEY]
     if (typeof setupKey !== 'string' || setupKey === '') return
-    const st = lifecycleOf(remote.name)
+    const st = remote.lifecycle
     if (!st.setupPromise) {
       st.setupPromise = runSetupPhase(remote, container, setupKey, st).catch((err) => {
         st.setupPromise = undefined
@@ -426,7 +424,8 @@ function createRuntime() {
   /** 退出清理（clearAppContext 调用）：作废全部会话信号、失效 onSession 去重状态。
    *  应用级 setup 与容器/共享模块保留——重新登录只重跑会话级初始化。 */
   function clearSessionState(): void {
-    for (const st of lifecycleStates.values()) {
+    for (const remote of remotes.values()) {
+      const st = remote.lifecycle
       try {
         st.controller?.abort()
       } catch {
@@ -506,19 +505,38 @@ function createRuntime() {
     for (const r of list) {
       assertRemoteParams(r)
       const prev = remotes.get(r.name)
+      const sameTarget = prev &&
+        prev.entry === r.entry &&
+        prev.promise === r.promise &&
+        (prev.shareScope || 'default') === (r.shareScope || 'default') &&
+        prev.manifestUrl === r.manifestUrl &&
+        (prev.fallback?.join('\0') ?? '') === (r.fallback?.join('\0') ?? '')
+      if (sameTarget) {
+        if (r.timeout !== undefined) prev.timeout = r.timeout
+        if (r.retries !== undefined) prev.retries = r.retries
+        if (r.breaker?.threshold !== undefined) prev.breakerThreshold = r.breaker.threshold
+        if (r.breaker?.resetMs !== undefined) prev.breakerResetMs = r.breaker.resetMs
+        continue
+      }
+      if (prev) {
+        try { prev.lifecycle.controller?.abort() } catch {}
+        const p = `${r.name}#${prev.generation}@`
+        for (const k of loadedModules.keys()) if (k.startsWith(p)) loadedModules.delete(k)
+        preloadRemote.invalidateManifest(prev.manifestUrl)
+      }
       remotes.set(r.name, {
-        timeout: DEFAULT_TIMEOUT,
-        retries: DEFAULT_RETRIES,
-        ...prev,
         ...r,
-        // 熔断参数随最新配置刷新；计数状态（fails/openUntil）跨注册保留——半开窗口不被重置
+        timeout: r.timeout ?? prev?.timeout ?? DEFAULT_TIMEOUT,
+        retries: r.retries ?? prev?.retries ?? DEFAULT_RETRIES,
+        generation: (prev?.generation ?? 0) + 1,
         breakerThreshold: r.breaker?.threshold ?? prev?.breakerThreshold ?? BREAKER_THRESHOLD,
         breakerResetMs: r.breaker?.resetMs ?? prev?.breakerResetMs ?? BREAKER_RESET_MS,
-        state: prev?.state ?? 'idle',
+        state: 'idle',
         breakerState: prev?.breakerState ?? { fails: 0, openUntil: 0 },
-        entryInflight: prev?.entryInflight ?? new Map(),
-        entryFailCounts: prev?.entryFailCounts ?? new Map(),
-        debug: prev?.debug ?? { entry: sanitizeUrl(r.entry), status: 'idle', setup: 'none' },
+        entryInflight: new Map(),
+        entryFailCounts: new Map(),
+        lifecycle: {},
+        debug: { entry: sanitizeUrl(r.entry), status: 'idle', setup: 'none' },
       })
     }
   }
@@ -1055,7 +1073,7 @@ function createRuntime() {
       remote.container = container
       remote.state = 'loaded'
       remote.debug.status = 'loaded'
-      b.fails = 0
+      if (remotes.get(remote.name) === remote) b.fails = 0
       return container
     })()
 
@@ -1067,10 +1085,12 @@ function createRuntime() {
       remote.state = 'failed'
       remote.debug.status = 'failed'
       remote.debug.error = diagnosticMessage(err)
-      b.fails += 1
-      if (b.fails >= remote.breakerThreshold) {
-        b.openUntil = Date.now() + remote.breakerResetMs
-        b.fails = 0
+      if (remotes.get(remote.name) === remote) {
+        b.fails += 1
+        if (b.fails >= remote.breakerThreshold) {
+          b.openUntil = Date.now() + remote.breakerResetMs
+          b.fails = 0
+        }
       }
       if (err instanceof FgError || (err as any)?.code) {
         emitError({ remote: remote.name, error: err as FgError })
@@ -1127,7 +1147,7 @@ function createRuntime() {
     }
     if (!module) return container
     await ensureLifecycle(remote, container)
-    const gc = lifecycleOf(name).globalComponents
+    const gc = remote.lifecycle.globalComponents
     const consumerApp = opts?.consumerApp as { component?: (n: string, c: unknown) => unknown; directive?: (n: string, d: unknown) => unknown; pageProviders?: (list: unknown[]) => void } | undefined
     if (gc && consumerApp && typeof consumerApp.component === 'function') {
       for (const compName of Object.keys(gc)) {
@@ -1138,11 +1158,11 @@ function createRuntime() {
         consumerApp.component(compName, gc[compName])
       }
     }
-    const pp = lifecycleOf(name).pageProviders
+    const pp = remote.lifecycle.pageProviders
     if (pp && pp.length > 0 && typeof consumerApp?.pageProviders === 'function') {
       consumerApp.pageProviders(pp)
     }
-    const cacheKey = `${name}@${remote.shareScope || 'default'}#${module}`
+    const cacheKey = `${name}#${remote.generation}@${remote.shareScope || 'default'}#${module}`
     if (!loadedModules.has(cacheKey)) {
       loadedModules.set(
         cacheKey,

@@ -7,7 +7,7 @@
 | 维度 | 支持范围 | 说明 |
 |---|---|---|
 | Vite | 5.1 及以上的 5 / 6 / 7 / 8 系列 | 声明支持这些主版本，不表示验证过每个补丁版本或任意业务工程；持续验证配置见 [.github/workflows/ci.yml](../../../.github/workflows/ci.yml)，实际通过状态以对应提交的 CI 日志为准。还须满足框架插件兼容要求 |
-| Node.js | 插件本体 ≥ 18；**Vite 7/8 要求 20.19+ 或 22.12+** | 不能只按插件最低版本选 Node；模板工程按 `engines.node` 校验（≥ 20.19.0） |
+| Node.js | 插件本体 ≥ 18；**Vite 7/8 要求 20.19+ 或 22.12+** | 不能只按插件最低版本选 Node；具体组合见下方 Node × Vite 支持矩阵；模板工程按 `engines.node` 校验（≥ 20.19.0） |
 | Vue | 3.2+（浏览器端） | 普通工程零 vue-router 依赖；URL 同步按需引用 vue-router |
 | vue-router | 4.1 – 5.x | 仅 URL 同步使用（`createVueBridgeNavigation`/`connectVueBridgeRouter`）；history 与 hash 模式皆可 |
 | React | 18 / 19（浏览器端） | 普通工程零 react-router-dom 依赖；react-dom 与 React 版本必须兼容 |
@@ -15,6 +15,17 @@
 | 浏览器基线 | Chrome 108+ | 需要相应 ESM、动态导入、顶层 await 支持 |
 | 构建目标 | 支持 TLA 的实际浏览器目标，通常 es2022 | 省略时插件设置 es2022；不兼容的显式目标可能收到提示或被打包器拒绝。target 不会替业务依赖补 polyfill，也不代表完成浏览器兼容验收 |
 | 平台口径 | macOS 与 Linux（CI）实测 | 模板启动器含 Windows 兜底路径但未经验证 |
+
+### Node × Vite 支持组合与持续验证
+
+| Vite 大版本 | Vite 官方最低 Node 要求 | 本插件声明 | CI 持续验证组合与范围 |
+|---|---|---|---|
+| **Vite 5.1+**（早期兼容线） | `^18.0.0 \|\| >=20.0.0` | `peerDependencies.vite: ">=5.1.0"`，`engines.node: ">=18"` | `node-vite-compat`：`Node 18.20.8 + Vite 5.1.8`（正式包安装、构建、宿主/远程启动与浏览器加载远程模块）；`vite5`：`Node 24 + Vite 5.1.8` 全量 dev/fault/bridge/router e2e |
+| **Vite 6.x**（稳定兼容线） | `^18.0.0 \|\| ^20.0.0 \|\| >=22.0.0` | 同上 | `node-vite-compat`：`Node 18.20.8 + Vite 6.4.3`（正式包安装与双端加载）；`e2e` / `prod-e2e` / `bridge-versions`：`Node 24 + Vite 6.4.3` 全量 dev + prod e2e |
+| **Vite 7.x** | `^20.19.0 \|\| >=22.12.0` | 同上（受 Vite 7 自身门槛约束，不再支持 Node 18） | `node-vite-compat`：`Node 20.19.0 + Vite 7.3.6`（正式包安装与双端加载）；`e2e`：`Node 24 + Vite 7.3.6` 全量 dev/fault/bridge/router e2e |
+| **Vite 8.x**（当前推荐线） | `^20.19.0 \|\| >=22.12.0` | 同上（受 Vite 8 自身门槛约束，五套模板 `engines.node >= 20.19.0`） | `node-vite-compat`：`Node 20.19.0 + Vite 8.3.2`（正式包安装与双端加载）；`e2e` / `prod-e2e` / `bridge-versions`：`Node 24 + Vite 8.3.2` 全量 dev + prod e2e |
+
+> 说明：Playwright 自身要求 Node ≥ 20，因此 `Node 18` 最低组合通过无头 Chrome/Chromium 直接执行浏览器端远程模块加载验证，不代表插件本体在 Node 18 下存在限制。
 
 ## 支持的能力面
 

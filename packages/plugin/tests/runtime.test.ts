@@ -729,3 +729,213 @@ it('window.__FULGURJS_INFO__ 保留 remotes getter 与初始空 errors 数组', 
     else (globalThis as any).window = prevWindow
   }
 })
+
+describe('runtime: 同名远程重新注册状态切换与并发隔离', () => {
+  it('A 已加载后同名重新注册新入口 B：已访问和未访问模块均返回 B，且 setup 与调试信息归属 B', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fulgurjs-rereg-'))
+    const entryA = path.join(dir, 'entry-a.mjs')
+    const entryB = path.join(dir, 'entry-b.mjs')
+    fs.writeFileSync(
+      entryA,
+      `
+      export const name = 'dyn';
+      export const __fulgurjsSetup = './setup';
+      export async function init() {}
+      export async function get(m) {
+        if (m === './setup') return { default: () => { globalThis.__reregSetupCalls.push('A') } };
+        if (m === './Visited') return { source: 'A', mod: 'Visited' };
+        if (m === './Fresh') return { source: 'A', mod: 'Fresh' };
+        throw new Error('missing ' + m);
+      }
+      `,
+    )
+    fs.writeFileSync(
+      entryB,
+      `
+      export const name = 'dyn';
+      export const __fulgurjsSetup = './setup';
+      export async function init() {}
+      export async function get(m) {
+        if (m === './setup') return { default: () => { globalThis.__reregSetupCalls.push('B') } };
+        if (m === './Visited') return { source: 'B', mod: 'Visited' };
+        if (m === './Fresh') return { source: 'B', mod: 'Fresh' };
+        throw new Error('missing ' + m);
+      }
+      `,
+    )
+    ;(globalThis as any).__reregSetupCalls = []
+    try {
+      const rt = await fresh()
+      rt.registerRemote({ name: 'dyn', entry: entryA, retries: 0 })
+      const visitedA = await rt.loadRemote('dyn/Visited')
+      expect(visitedA).toEqual({ source: 'A', mod: 'Visited' })
+      expect((globalThis as any).__reregSetupCalls).toEqual(['A'])
+
+      // 切换到新地址 B
+      rt.registerRemote({ name: 'dyn', entry: entryB, retries: 0 })
+      const visitedB = await rt.loadRemote('dyn/Visited')
+      const freshB = await rt.loadRemote('dyn/Fresh')
+      expect(visitedB).toEqual({ source: 'B', mod: 'Visited' })
+      expect(freshB).toEqual({ source: 'B', mod: 'Fresh' })
+      expect((globalThis as any).__reregSetupCalls).toEqual(['A', 'B'])
+    } finally {
+      delete (globalThis as any).__reregSetupCalls
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('A 加载进行中切换到 B，A 迟到失败不会影响 B 或误触发 B 熔断', async () => {
+    const rt = await fresh()
+    let rejectA!: (e: Error) => void
+    const pendingA = new Promise<any>((_resolve, reject) => {
+      rejectA = reject
+    })
+    rt.registerRemote({
+      name: 'switch-fail',
+      entry: '/a/remoteEntry.js',
+      retries: 0,
+      breaker: { threshold: 1, resetMs: 60000 },
+      promise: () => pendingA,
+    })
+
+    const loadA = rt.loadRemote('switch-fail/Card')
+
+    // A 尚未落定时切换到 B
+    rt.registerRemote({
+      name: 'switch-fail',
+      entry: '/b/remoteEntry.js',
+      retries: 0,
+      breaker: { threshold: 1, resetMs: 60000 },
+      promise: async () => ({
+        name: 'switch-fail',
+        init: async () => {},
+        get: async (m: string) => ({ source: 'B', module: m }),
+      }),
+    })
+
+    // A 迟到失败
+    rejectA(new Error('A upstream 502'))
+    await expect(loadA).rejects.toThrow(/MFU-001|502|加载失败/)
+
+    // B 仍独立成功，不受 A 失败与熔断影响
+    const resB = await rt.loadRemote('switch-fail/Card')
+    expect(resB).toEqual({ source: 'B', module: './Card' })
+    const resB2 = await rt.loadRemote('switch-fail/Other')
+    expect(resB2).toEqual({ source: 'B', module: './Other' })
+  })
+
+  it('A 加载进行中切换到 B，A 迟到成功不会覆盖 B 的容器或模块缓存', async () => {
+    const rt = await fresh()
+    let resolveA!: (c: any) => void
+    const pendingA = new Promise<any>((resolve) => {
+      resolveA = resolve
+    })
+    rt.registerRemote({
+      name: 'switch-ok',
+      entry: '/a/remoteEntry.js',
+      retries: 0,
+      promise: () => pendingA,
+    })
+
+    const loadA = rt.loadRemote('switch-ok/Card')
+
+    rt.registerRemote({
+      name: 'switch-ok',
+      entry: '/b/remoteEntry.js',
+      retries: 0,
+      promise: async () => ({
+        name: 'switch-ok',
+        init: async () => {},
+        get: async (m: string) => ({ source: 'B', module: m }),
+      }),
+    })
+
+    const resBFirst = await rt.loadRemote('switch-ok/Card')
+    expect(resBFirst).toEqual({ source: 'B', module: './Card' })
+
+    // A 迟到成功
+    resolveA({
+      name: 'switch-ok',
+      init: async () => {},
+      get: async (m: string) => ({ source: 'A', module: m }),
+    })
+    const resA = await loadA
+    expect(resA).toEqual({ source: 'A', module: './Card' })
+
+    // 之后继续从同名远程读取仍来自 B
+    const resBAfter = await rt.loadRemote('switch-ok/Card')
+    const resBFresh = await rt.loadRemote('switch-ok/Fresh')
+    expect(resBAfter).toEqual({ source: 'B', module: './Card' })
+    expect(resBFresh).toEqual({ source: 'B', module: './Fresh' })
+  })
+
+  it('同一入口只更新 timeout/retries/breaker 参数时复用已有容器与并发去重', async () => {
+    const rt = await fresh()
+    let resolveContainer!: (c: any) => void
+    let factoryCalls = 0
+    const sharedPromise = () => {
+      factoryCalls += 1
+      return new Promise<any>((resolve) => {
+        resolveContainer = resolve
+      })
+    }
+    rt.registerRemote({
+      name: 'same-target',
+      entry: '/same/remoteEntry.js',
+      timeout: 5000,
+      retries: 1,
+      promise: sharedPromise,
+    })
+
+    const p1 = rt.loadRemote('same-target/Widget')
+    // 同一 entry + 同一 promise 引用，仅更新参数
+    rt.registerRemote({
+      name: 'same-target',
+      entry: '/same/remoteEntry.js',
+      timeout: 8000,
+      retries: 3,
+      breaker: { threshold: 4, resetMs: 10000 },
+      promise: sharedPromise,
+    })
+    const p2 = rt.loadRemote('same-target/Widget')
+    // 等待 acquireContainer 内部宿主共享准备微任务完成后再触发 resolveContainer
+    await Promise.resolve()
+    await Promise.resolve()
+
+    resolveContainer({
+      name: 'same-target',
+      init: async () => {},
+      get: async () => ({ source: 'SAME', version: 1 }),
+    })
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1).toBe(r2)
+    expect(factoryCalls).toBe(1)
+  })
+
+  it('从 promise 远程切换为 URL 远程时不会残留旧 promise 解析器', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fulgurjs-p2u-'))
+    const entryB = path.join(dir, 'entry-b.mjs')
+    fs.writeFileSync(
+      entryB,
+      "export const name = 'p2u'; export async function init() {} export async function get() { return { source: 'URL-B' } }",
+    )
+    try {
+      const rt = await fresh()
+      rt.registerRemote({
+        name: 'p2u',
+        entry: '',
+        promise: async () => ({
+          name: 'p2u',
+          init: async () => {},
+          get: async () => ({ source: 'PROMISE-A' }),
+        }),
+      })
+      expect(await rt.loadRemote('p2u/Mod')).toEqual({ source: 'PROMISE-A' })
+
+      rt.registerRemote({ name: 'p2u', entry: entryB, retries: 0 })
+      expect(await rt.loadRemote('p2u/Mod')).toEqual({ source: 'URL-B' })
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})

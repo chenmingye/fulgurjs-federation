@@ -212,6 +212,42 @@ jobs:
       - name: tarball smoke（pack → 临时 consumer 安装 → exports/类型/build/dev 加载）
         run: node e2e/scripts/pack-smoke.mjs
 
+  # 最低支持 Node × Vite 组合持续检查（早期兼容线 Vite 5/6 + Node 18；当前推荐线 Vite 7/8 + Node 20.19）
+  node-vite-compat:
+    runs-on: ubuntu-latest
+    needs: test
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - node: '18.20.8'
+            vite: '5.1.8'
+          - node: '18.20.8'
+            vite: '6.4.3'
+          - node: '20.19.0'
+            vite: '7.3.6'
+          - node: '20.19.0'
+            vite: '8.3.2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build plugin candidate (Node 24)
+        working-directory: packages/plugin
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Node × Vite 正式包安装 + 宿主/远程启动与远程模块加载
+        env:
+          VITE_VERSION: ${{ matrix.vite }}
+          SKIP_PLUGIN_BUILD: '1'
+        run: node e2e/scripts/node-vite-compat-smoke.mjs
+
   bridge-versions:
     runs-on: ubuntu-latest
     needs: test

@@ -62,7 +62,7 @@
 | `MFU-004` | 运行时报共享模块缺失且无本地 fallback | 请求的 shared 键没有任何提供方，且本应用未提供本地副本（`import: false`）；或同步消费者遇到异步 resolveShare hook、宿主已占用但尚未就绪的物理实例（`details.syncUnsupported: true`） | 确认提供方 shared 声明与本端加载顺序；自定义入口先 `await loadShare(name, opts)` 再动态导入新消费者 |
 | `MFU-005` | 运行时报同一容器用不同 share scope 重复 init | 同一容器被以两个不同 shareScope 初始化（协商状态歧义） | 统一该远程的 shareScope（remotes 配置与运行时注册保持一致） |
 | `MFU-006` | 运行时报请求的模块未被该远程 exposes | spec 的 expose 键与远程 exposes 清单对不上 | 核对 `远程名/exposes 键`（spec 不要重复加远程名前缀；`fulgurjs check-pages` 可批量核对） |
-| `MFU-007` | console 警告预加载失败（不阻断业务） | `preloadRemote` 预取的 chunk/CSS 不可达 | 查 `fulgurjs:error` 事件历史与远程部署；预载失败不影响后续真实加载 |
+| `MFU-007` | console 警告预加载失败（不阻断业务） | `preloadRemote` 预取的 chunk/CSS 不可达或等待超过远程 `timeout`（默认 15000ms） | 查 `fulgurjs:error` 事件历史与远程部署；失败或超时后插件会清理自建的失败 `<link>`，恢复后再次加载可重新请求样式 |
 | `MFU-008` | 运行时报未知远程 | spec/调用里的远程名不在 `remotes`/运行时注册表里 | 核对远程名拼写；动态远程先 `registerRemote`/`registerRemotes` |
 | `MFU-009` | 运行时报加载到的模块没有任何导出 | expose 目标文件没有导出（空模块/只有副作用） | 给 expose 目标文件补导出；确认加载的是预期文件 |
 | `MFU-010` | 选中的共享单例版本不满足当前消费方 requiredVersion | 同一 shareScope/shareKey 已选定的单例与消费范围不兼容 | 对齐版本或确认兼容后修正范围；必须拒绝时设 strictVersion:true，不同 React 大版本隔离整组依赖 |
