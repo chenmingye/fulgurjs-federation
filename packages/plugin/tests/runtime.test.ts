@@ -869,6 +869,36 @@ describe('runtime: 同名远程重新注册状态切换与并发隔离', () => {
     expect(resBFresh).toEqual({ source: 'B', module: './Fresh' })
   })
 
+  it('切换同名远程后，迟到的旧 setup 模块不再执行初始化', async () => {
+    const rt = await fresh()
+    const oldSetup = vi.fn()
+    const newSetup = vi.fn()
+    const setupKey = './__fulgurjs_setup__'
+    let finishOldSetup!: (module: { default: typeof oldSetup }) => void
+    const pendingSetup = new Promise<{ default: typeof oldSetup }>(resolve => { finishOldSetup = resolve })
+    const getOld = vi.fn(async (module: string) => module === setupKey ? pendingSetup : { source: 'A' })
+    rt.registerRemote({
+      name: 'switch-setup',
+      entry: '/old/entry.js',
+      promise: async () => ({ __fulgurjsSetup: setupKey, get: getOld }),
+    })
+    const oldLoad = rt.loadRemote('switch-setup/Card')
+    await vi.waitFor(() => expect(getOld).toHaveBeenCalledWith(setupKey))
+    rt.registerRemote({
+      name: 'switch-setup',
+      entry: '/new/entry.js',
+      promise: async () => ({
+        __fulgurjsSetup: setupKey,
+        get: async (module: string) => module === setupKey ? { default: newSetup } : { source: 'B' },
+      }),
+    })
+    expect(await rt.loadRemote('switch-setup/Card')).toEqual({ source: 'B' })
+    finishOldSetup({ default: oldSetup })
+    expect(await oldLoad).toEqual({ source: 'A' })
+    expect(newSetup).toHaveBeenCalledTimes(1)
+    expect(oldSetup).not.toHaveBeenCalled()
+  })
+
   it('同一入口只更新 timeout/retries/breaker 参数时复用已有容器与并发去重', async () => {
     const rt = await fresh()
     let resolveContainer!: (c: any) => void

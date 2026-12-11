@@ -156,27 +156,30 @@ export function createDevTypesServer(
     try {
       // 冷启动（还没有成功快照文件）直接进入生成：等待 setImmediate 和后台缓存线程
       // 往返会让编译子进程排到 Vite 启动的同步工作之后，实测白等数秒。缓存文件存在时
-      // 仍然先做后台校验，命中就不重新编译。
+      // 直接把读取交给后台线程，否则其他 Vite 配置钩子可能把调度拖到监听之前。
+      // 恢复前仍先安装外部监听，再校验快照的真实输入。
       const hasCache = fs.existsSync(typesCachePath(options.root))
       mark(hasCache ? 'cache-file' : 'cold-start')
       try {
         if (hasCache) {
-          await new Promise<void>(resolve => setImmediate(resolve))
-          if (disposed) return
           const cached = await cache.read(cacheInput)
+          mark('cache-read')
           if (disposed) return
           if (cached) {
             handle = cached
             cache.watch(cached, changed)
+            mark('cache-watch')
             // 外部输入监听安装后再次校验，封闭监听建立前的窗口。
             const reason = await cache.validate(cacheInput, cached, false)
+            mark('cache-validate')
             if (disposed) return
             if (epoch !== inputEpoch || pendingInvalidate) { queueRecheck(); return }
             if (!reason) {
               files = cached.result.files
               revision = cached.result.index.revision
               lastErrorKey = null
-              log(`[fulgurjs] 类型缓存命中（后台输入与声明摘要校验 ${Math.round(performance.now() - started)}ms，${cached.result.fileCount} 个声明文件，revision ${revision}），无需重新编译。`)
+              log(`[fulgurjs] 类型缓存命中（恢复耗时 ${Math.round(performance.now() - started)}ms，${cached.result.fileCount} 个声明文件，revision ${revision}），无需重新编译。`)
+              if (process.env.FG_DTS_TIMINGS) log(`[fulgurjs] 类型缓存恢复耗时：${timing.join('，')}`)
               return
             }
             // 有效旧快照不代表输入仍有效；失效后必须进入冷生成，不能反复读取同一旧快照。

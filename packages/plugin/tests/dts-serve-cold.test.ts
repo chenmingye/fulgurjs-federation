@@ -52,7 +52,7 @@ it('没有缓存文件时不等缓存线程，直接开始生成', async () => {
   }
 })
 
-it('已有缓存文件时先读取并校验缓存', async () => {
+it('已有缓存文件时立即发起后台读取，不等待 Vite 的后续配置钩子', async () => {
   const { root, options } = project()
   fs.mkdirSync(path.dirname(typesCachePath(root)), { recursive: true })
   fs.writeFileSync(typesCachePath(root), '{}')
@@ -60,7 +60,8 @@ it('已有缓存文件时先读取并校验缓存', async () => {
   state.generate.mockImplementation(() => new Promise<DtsGenerateResult>(() => {}))
   const server = createDevTypesServer(options, { warn: () => {}, log: () => {} })
   try {
-    await vi.waitFor(() => expect(state.read).toHaveBeenCalledTimes(1))
+    await Promise.resolve()
+    expect(state.read).toHaveBeenCalledTimes(1)
     await vi.waitFor(() => expect(state.generate).toHaveBeenCalledTimes(1))
   } finally {
     server.dispose()

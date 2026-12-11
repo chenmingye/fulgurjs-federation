@@ -113,6 +113,23 @@ describe('runtime: preloadRemote manifest 契约（WP4/WP6 对齐）', () => {
     return { links, fetchMock }
   }
 
+  it.each([true, false])('切换同名远程后旧清单迟到（成功=%s）不会插入资源或清除新快照', async (oldSuccess) => {
+    const { links, fetchMock } = setupEnv(() => ({ exposes: { './New': { file: 'assets/new.js' } } }))
+    let finishOld!: (result: { ok: boolean; json: () => Promise<unknown> }) => void
+    fetchMock.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
+    const { registerRemote, preloadRemote } = await import('../src/runtime/index')
+    const manifestUrl = '/shared/manifest.json'
+    registerRemote({ name: 'remote', entry: '/old/entry.js', manifestUrl })
+    const oldLoad = preloadRemote('remote')
+    registerRemote({ name: 'remote', entry: '/new/entry.js', manifestUrl })
+    await preloadRemote('remote')
+    finishOld({ ok: oldSuccess, json: async () => ({ exposes: { './Old': { file: 'assets/old.js' } } }) })
+    await oldLoad
+    await preloadRemote('remote')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(links.map(link => link.href)).toEqual(['/new/entry.js', 'https://host.example.test/new/assets/new.js'])
+  })
+
   it('entry 为目录形态（/remote-a，根相对配置）时资产相对 entry 目录解析', async () => {
     const { links } = setupEnv(() => ({
       schemaVersion: 1,

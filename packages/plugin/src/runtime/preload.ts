@@ -48,6 +48,7 @@ export function createPreloadRemote(
     const mode = opts.mode ?? 'preload'
     const timeoutMs = remote.timeout ?? DEFAULT_STYLE_TIMEOUT
     const failPreload = (msg: string): void => {
+      if (remotes.get(name) !== remote) return
       emitError({ remote: name, error: new FgError(ErrorCodes.PRELOAD_FAILED, msg, { remote: name }) })
     }
     const waitForStylesheet = (link: HTMLLinkElement, canonicalHref: string, reqHref: string): Promise<void> => {
@@ -86,7 +87,7 @@ export function createPreloadRemote(
       return loaded
     }
     const inject = (href: string, as: 'modulepreload' | 'style'): Promise<void> => {
-      if (typeof document === 'undefined') return Promise.resolve()
+      if (typeof document === 'undefined' || remotes.get(name) !== remote) return Promise.resolve()
       const rel = as === 'style' ? 'stylesheet' : 'modulepreload'
       const link = document.createElement('link')
       link.rel = rel
@@ -123,22 +124,26 @@ export function createPreloadRemote(
     }
 
     try {
-      if (remote.manifestUrl) {
-        let manifestPromise = remoteManifests.get(remote.manifestUrl)
+      const manifestUrl = remote.manifestUrl
+      if (manifestUrl) {
+        let manifestPromise = remoteManifests.get(manifestUrl)
         if (!manifestPromise) {
-          manifestPromise = fetch(remote.manifestUrl, {
+          manifestPromise = fetch(manifestUrl, {
             cache: 'no-cache',
             signal: AbortSignal.timeout(8000),
           }).then((res) => (res.ok ? res.json() : undefined))
-          remoteManifests.set(remote.manifestUrl, manifestPromise)
+          remoteManifests.set(manifestUrl, manifestPromise)
+          const forget = () => {
+            // 同地址可能已由新目标发起读取，迟到的失败只能移除自己的快照。
+            if (remoteManifests.get(manifestUrl) === manifestPromise) remoteManifests.delete(manifestUrl)
+          }
           manifestPromise.then(
-            (manifest) => {
-              if (!manifest) remoteManifests.delete(remote.manifestUrl!)
-            },
-            () => remoteManifests.delete(remote.manifestUrl!),
+            (manifest) => { if (!manifest) forget() },
+            forget,
           )
         }
         const manifest = await manifestPromise
+        if (remotes.get(name) !== remote) return
         if (manifest) {
           const sv = (manifest as { schemaVersion?: unknown }).schemaVersion
           if (typeof sv === 'number' && (!Number.isInteger(sv) || sv > 1)) {

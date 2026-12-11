@@ -296,6 +296,7 @@ function createRuntime() {
 
   /** 应用级 setup：容器 init 后执行一次；并发共享同一 Promise，失败清缓存可重试 */
   async function runSetupPhase(remote: RemoteInternal, container: any, setupKey: string, st: LifecycleState): Promise<void> {
+    if (remotes.get(remote.name) !== remote) return
     remote.debug.setup = 'pending'
     try {
       // 预载 setup 资源（其 CSS 在 manifest exposes 中，随 preload 注入；失败不阻断）
@@ -311,7 +312,9 @@ function createRuntime() {
         `现象：远程应用 "${remote.name}" 的 setup 模块 "${setupKey}" 无法初始化。\n原因：${reason}\n修法：${fix}`,
         { remote: remote.name, module: setupKey },
       )
+      if (remotes.get(remote.name) !== remote) return
       const mod = await container.get(setupKey)
+      if (remotes.get(remote.name) !== remote) return
       const setupFn = mod?.default
       const hasDeclaration = mod?.onSession !== undefined || mod?.globalComponents !== undefined || mod?.pageProviders !== undefined
       if ((setupFn !== undefined && typeof setupFn !== 'function') || (!setupFn && !hasDeclaration)) {
@@ -415,6 +418,7 @@ function createRuntime() {
       })
     }
     await st.setupPromise
+    if (remotes.get(remote.name) !== remote) return
     const onSession = st.setupExports?.onSession
     if (typeof onSession === 'function') {
       await ensureSessionPhase(remote, st, onSession)
