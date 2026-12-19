@@ -20,7 +20,7 @@ import type { BridgeChildRoute, BridgeMountOptions, VueRouterLike } from './brid
 import { installVueBridgeRouter, type VueBridgeRouterConnection } from './bridge-router-vue'
 import { createApplication, type Application } from './application-core'
 
-export type { BridgeApp, BridgeLifecycle } from './bridge-core'
+export type { BridgeApp, BridgeLifecycle, BridgeTaskScope } from './bridge-core'
 
 /** 工厂第二参数：挂载生命周期与路由通道（URL 同步；不混入业务 props） */
 export interface VueBridgeAppContext extends Partial<BridgeLifecycle> {
@@ -126,6 +126,7 @@ export function defineApplication<P extends object = Record<string, unknown>>(
       isActive: ctx!.isActive!,
       onActiveChange: ctx!.onActiveChange!,
       capture: ctx!.capture!,
+      createScope: ctx!.createScope!,
     }
     if (mode === 'bridge') markBridgeMount(context)
     return factory(props, context)

@@ -10,6 +10,7 @@ import {
   type ResolveBridgeRoutePathOptions,
   type ResolvedBridgeRoutePath,
   type BridgeLifecycle,
+  type BridgeTaskScope,
 } from '@fulgurjs/federation/vue'
 import { resolveBridgeRoutePath as resolveFromRuntime } from '@fulgurjs/federation/runtime'
 import { createApp } from 'vue'
@@ -52,19 +53,29 @@ resolveBridgeRoutePath('/main/lowcode/form/1', {
   stripTrailingSlash: 'yes',
 })
 
-// F02 BridgeLifecycle 签名正负校验
+// F02 BridgeLifecycle & BridgeTaskScope 签名正负校验
 const app = defineApplication((_props, ctx) => {
   const lc: BridgeLifecycle = ctx
   const mounted: boolean = lc.isMounted()
   const active: boolean = lc.isActive()
   const off: () => void = lc.onActiveChange((next: boolean) => { void next })
   const guard: () => boolean = lc.capture(() => 'rec-1', { allowInactive: true })
+  const scope: BridgeTaskScope = lc.createScope('rec-1')
+  const key: unknown = scope.getKey()
+  scope.setKey('rec-2')
+  scope.invalidate()
+  const scopeGuard: () => boolean = scope.capture({ allowInactive: true })
+  scope.dispose()
   void mounted
   void active
   void off
   void guard
+  void key
+  void scopeGuard
   // @ts-expect-error capture 选项只接受 allowInactive
   lc.capture(() => 'rec-1', { keepAlive: true })
+  // @ts-expect-error scope.capture 选项只接受 allowInactive
+  scope.capture({ keepAlive: true })
   return createApp({ render: () => null })
 })
 void app

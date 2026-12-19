@@ -169,7 +169,8 @@ Vue `<KeepAlive>` 缓存失活或宿主控制隐藏时，远程子应用仍保�
   - `ctx.isMounted()`：返回当前实例是否仍处于挂载态；
   - `ctx.isActive()`：返回当前实例是否处于激活态；
   - `ctx.onActiveChange((active) => ...)`：监听激活/失活切换，返回取消函数（实例卸载时自动清理一次）；
-  - `ctx.capture(getKey?, options?)`：捕获当前挂载代次与可选业务键 getter（如 `() => recordId`），返回一个 `() => boolean` 守卫函数。守卫采用**永久失效（不可复活）语义**：异步期间一旦发生失活（默认前台任务）、业务键切换（即便之后从 `B` 切回 `A`）、卸载或会话重建，旧守卫将永久返回 `false`，重新激活或切回原记录后不会复活；在失活期间创建的前台守卫也会立即永久失效。传入 `{ allowInactive: true }` 可放行后台任务跨越激活/失活，但卸载、会话重建或业务键切换后仍永久失效。
+  - `ctx.capture(getKey?, options?)`：捕获当前挂载代次与可选业务键 getter（如 `() => recordId`），返回一个 `() => boolean` 守卫函数。守卫采用**永久失效（不可复活）语义**：异步期间一旦发生失活（默认前台任务）、观测到业务键变化、卸载或会话重建，旧守卫永久返回 `false`；在失活期间创建的前台守卫也会立即永久失效。传入 `{ allowInactive: true }` 可放行后台任务跨越激活/失活，但卸载、会话重建或观测到业务键变化后仍永久失效。注意：普通无状态 getter 只能在调用守卫时读取瞬时值，无法感知两次读取之间未调用过守卫的 `A → B → A` 切换。
+  - `ctx.createScope(initialKey?)`（推荐防 `A → B → A` 方案）：创建受当前实例生命周期托管的业务任务作用域（`BridgeTaskScope`）。切换记录时调用 `scope.setKey(nextKey)`（与原值不同则同步推进代次，相同值重复赋值不误失效；Vue 可配合 `watch(recordId, v => scope.setKey(v), { flush: 'sync' })`），同记录重新打开为新业务实例时调用 `scope.invalidate()`，再用 `scope.capture(options?)` 生成守卫。即使异步期间发生 `A → B → A` 且从未调用过守卫，旧前台与 `allowInactive: true` 后台任务均确定返回 `false`，零额外监听器开销。
 
 宿主闭包不会自动传给子应用。实时数据三条通道按需选择：
 

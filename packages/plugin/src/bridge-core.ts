@@ -16,6 +16,20 @@ import {
 } from './bridge-errors'
 import type { BridgeLifecycleSource, BridgeMountOptions, BridgeRoutingProtocol } from './bridge-router-core'
 
+/** 业务记录/任务作用域：以单调递增代次彻底防止 A -> B -> A（即使中间从未调用守卫）及同记录重开误复用 */
+export interface BridgeTaskScope {
+  /** 读取当前作用域记录键 */
+  getKey(): unknown
+  /** 更新当前业务记录键：与当前键不同（!Object.is）时同步推进代次并使旧守卫永久失效；相同值重复赋值不触发失效 */
+  setKey(nextKey: unknown): void
+  /** 主动推进代次，使本作用域此前所有守卫永久失效（适用于同记录重新打开为新业务实例或手动取消在途结果） */
+  invalidate(): void
+  /** 捕获当前作用域与实例生命周期快照，返回永久失效语义的守卫函数（零新增监听器） */
+  capture(options?: { allowInactive?: boolean }): () => boolean
+  /** 永久销毁当前作用域并使该作用域下全部守卫永久失效 */
+  dispose(): void
+}
+
 /** 子应用实例生命周期能力（由桥接/独立启动上下文提供；支持 KeepAlive 失活感知与异步结果守卫） */
 export interface BridgeLifecycle {
   /** 当前实例是否尚未卸载/作废（缓存失活时仍为 true，真正卸载或换会话后为 false） */
@@ -28,9 +42,13 @@ export interface BridgeLifecycle {
    * 捕获当前实例快照（可选传入业务主键 getter），在异步操作完成后判断结果是否仍有效：
    * - 默认前台任务要求未卸载、创建时处于激活态、且期间未发生过失活/重激活（失活后即使重激活也不得复活）；
    * - 传入 `{ allowInactive: true }` 时允许跨失活/重激活存活，但仍受卸载、换会话与业务主键变化约束；
-   * - 任一守卫一旦失效（卸载、失活或观测到业务主键变化）即永久保持 false，不会因重新激活或记录切回而复活。
+   * - 任一守卫一旦失效（卸载、失活或观测到业务主键变化）即永久保持 false；
+   * - 注意：普通无状态 getter 只能在调用守卫时读取瞬时值，无法感知两次读取之间未观测到的 A -> B -> A 切换；
+   *   需要防止 A -> B -> A 或同记录重开时，请使用 `createScope(initialKey)` 并通过 `setKey()` / `invalidate()` 推进代次。
    */
   capture(getKey?: () => unknown, options?: { allowInactive?: boolean }): () => boolean
+  /** 创建受当前实例生命周期托管的业务任务作用域（支持显式 setKey / invalidate 防止 A -> B -> A 与同记录重开） */
+  createScope(initialKey?: unknown): BridgeTaskScope
 }
 
 export interface BridgeActivationController extends BridgeLifecycleSource {
@@ -95,8 +113,7 @@ export function createBridgeLifecycle(signal: AbortSignal, source?: BridgeLifecy
     }
     const capturedEpoch = activeEpoch
     const expected = getKey ? getKey() : undefined
-    // 单调失效锁存：一旦观测到失效（卸载、失活、激活代次漂移或业务主键变化），永久保持 false，
-    // 防止记录 A -> B -> A 切回或重新激活后旧任务错误复活。
+    // 单调失效锁存：一旦观测到失效（卸载、失活、激活代次漂移或业务主键变化），永久保持 false
     let invalidated = false
     return () => {
       if (invalidated) return false
@@ -115,7 +132,51 @@ export function createBridgeLifecycle(signal: AbortSignal, source?: BridgeLifecy
       return true
     }
   }
-  return { isMounted, isActive, onActiveChange, capture }
+  const createScope = (initialKey?: unknown): BridgeTaskScope => {
+    let currentKey = initialKey
+    let scopeEpoch = 0
+    let disposed = false
+    return {
+      getKey: () => currentKey,
+      setKey(nextKey: unknown) {
+        if (disposed || signal.aborted) return
+        if (Object.is(currentKey, nextKey)) return
+        currentKey = nextKey
+        scopeEpoch++
+      },
+      invalidate() {
+        if (disposed || signal.aborted) return
+        scopeEpoch++
+      },
+      capture(options?: { allowInactive?: boolean }): () => boolean {
+        const allowInactive = Boolean(options?.allowInactive)
+        if (disposed || signal.aborted || (!allowInactive && !isActive())) {
+          return () => false
+        }
+        const capturedActiveEpoch = activeEpoch
+        const capturedScopeEpoch = scopeEpoch
+        let invalidated = false
+        return () => {
+          if (invalidated) return false
+          if (disposed || signal.aborted || scopeEpoch !== capturedScopeEpoch) {
+            invalidated = true
+            return false
+          }
+          if (!allowInactive && (activeEpoch !== capturedActiveEpoch || !isActive())) {
+            invalidated = true
+            return false
+          }
+          return true
+        }
+      },
+      dispose() {
+        if (disposed) return
+        disposed = true
+        scopeEpoch++
+      },
+    }
+  }
+  return { isMounted, isActive, onActiveChange, capture, createScope }
 }
 
 /** 子应用桥接契约（远程 ./bridge 模块的默认导出；任务书 §3.2） */

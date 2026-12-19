@@ -385,7 +385,8 @@ Import from `@fulgurjs/federation/vue`, `@fulgurjs/federation/react`. Inherited 
 | `isMounted` | no | `() => boolean` | Whether this instance is still mounted (not unmounted or invalidated). |
 | `isActive` | no | `() => boolean` | Whether this instance is currently active (combining host `active` prop and Vue `<KeepAlive>`). |
 | `onActiveChange` | no | `(listener: (active: boolean) => void) => () => void` | Subscribe to active/inactive transitions and return an unsubscribe callback (auto-cleaned on unmount). |
-| `capture` | no | `(getKey?: () => unknown, options?: { allowInactive?: boolean }) => () => boolean` | Capture mount generation and an optional business key; uses permanent invalidation semantics so deactivation (default foreground), key changes (including A→B→A), unmount, or creation while inactive permanently returns `false`. |
+| `capture` | no | `(getKey?: () => unknown, options?: { allowInactive?: boolean }) => () => boolean` | Capture mount generation and an optional business key; permanently returns `false` after deactivation (default foreground), observed key change, unmount, or creation while inactive. Plain getters check at call time only; use `createScope()` for unobserved `A → B → A`. |
+| `createScope` | no | `(initialKey?: unknown) => BridgeTaskScope` | Create an instance-bound `BridgeTaskScope` (`getKey`, `setKey`, `invalidate`, `capture`, `dispose`) that deterministically blocks `A → B → A` and same-record reopens with zero extra listeners. |
 
 ## ResolveBridgeRoutePathOptions / ResolvedBridgeRoutePath
 

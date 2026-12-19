@@ -384,7 +384,8 @@ Vue 页面解析和组件创建对象.
 | `isMounted` | no | `() => boolean` | 当前实例是否仍处于挂载态（未卸载且未失效）。 |
 | `isActive` | no | `() => boolean` | 当前实例是否处于激活态（同时结合宿主 `active` prop 与 Vue `<KeepAlive>`）。 |
 | `onActiveChange` | no | `(listener: (active: boolean) => void) => () => void` | 订阅激活/失活切换，返回取消函数；实例卸载时自动清理。 |
-| `capture` | no | `(getKey?: () => unknown, options?: { allowInactive?: boolean }) => () => boolean` | 捕获当前挂载代次与可选业务键；采用永久失效语义，失活（默认前台任务）、换单（含 A→B→A）、卸载或失活态创建后永久返回 `false`。 |
+| `capture` | no | `(getKey?: () => unknown, options?: { allowInactive?: boolean }) => () => boolean` | 捕获当前挂载代次与可选业务键；失活（默认前台任务）、观测到换单、卸载或失活态创建后永久返回 `false`。普通 getter 仅在调用时检查，防未观测到的 `A → B → A` 请使用 `createScope()`。 |
+| `createScope` | no | `(initialKey?: unknown) => BridgeTaskScope` | 创建受实例生命周期托管的业务任务作用域，通过 `setKey()` / `invalidate()` / `capture()` / `dispose()` 彻底防止 `A → B → A` 与同记录重开误复用（零额外监听器）。 |
 
 ## ResolveBridgeRoutePathOptions / ResolvedBridgeRoutePath
 
