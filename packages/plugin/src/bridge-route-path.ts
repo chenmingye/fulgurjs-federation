@@ -63,8 +63,14 @@ export function resolveBridgeRoutePath(
   let hash: string
   let external = false
 
-  if (/^https?:\/\//i.test(raw)) {
-    const parsed = new URL(raw)
+  if (/^(?:https?:)?\/\//i.test(raw)) {
+    let parsed: URL
+    try {
+      const protocol = typeof location !== 'undefined' && location.protocol && location.protocol !== 'about:' ? location.protocol : 'http:'
+      parsed = new URL(raw.startsWith('//') ? `${protocol}${raw}` : raw)
+    } catch {
+      return { matched: false, matchedPrefix: null, external: true, pathname: '/', search: '', hash: '', fullPath: '/' }
+    }
     const allowed = options.allowedOrigins
     const currentOrigin = typeof location !== 'undefined' && location.origin && location.origin !== 'null' ? location.origin : undefined
     const isAllowed = allowed

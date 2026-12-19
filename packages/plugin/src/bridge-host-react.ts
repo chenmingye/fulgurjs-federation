@@ -160,12 +160,12 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
         }
 
         const disposeChannel = (): void => {
-          channelRef.current?.dispose()
-          channelRef.current = undefined
-          activationRef.current?.dispose()
-          activationRef.current = undefined
           abortRef.current?.abort()
           abortRef.current = undefined
+          activationRef.current?.dispose()
+          activationRef.current = undefined
+          channelRef.current?.dispose()
+          channelRef.current = undefined
         }
         const run = async (): Promise<void> => {
           if (!el) return

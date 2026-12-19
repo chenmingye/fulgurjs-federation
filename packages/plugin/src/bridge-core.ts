@@ -26,7 +26,9 @@ export interface BridgeLifecycle {
   onActiveChange(listener: (active: boolean) => void): () => void
   /**
    * 捕获当前实例快照（可选传入业务主键 getter），在异步操作完成后判断结果是否仍有效：
-   * 默认要求未卸载且当前激活（allowInactive: true 时仅要求未卸载），且业务主键未变化。
+   * - 默认前台任务要求未卸载、创建时处于激活态、且期间未发生过失活/重激活（失活后即使重激活也不得复活）；
+   * - 传入 `{ allowInactive: true }` 时允许跨失活/重激活存活，但仍受卸载、换会话与业务主键变化约束；
+   * - 任一守卫一旦失效（卸载、失活或观测到业务主键变化）即永久保持 false，不会因重新激活或记录切回而复活。
    */
   capture(getKey?: () => unknown, options?: { allowInactive?: boolean }): () => boolean
 }
@@ -68,6 +70,13 @@ export function createBridgeActivation(initialActive = true): BridgeActivationCo
 export function createBridgeLifecycle(signal: AbortSignal, source?: BridgeLifecycleSource): BridgeLifecycle {
   const isMounted = () => !signal.aborted
   const isActive = () => !signal.aborted && (source ? source.isActive() : true)
+  // 单调递增激活代次：每次真实失活/激活切换均递增，防止失活后重激活让旧前台守卫复活；
+  // 仅在 lifecycle 级注册一条共享监听并在 signal 中止时自动清理，避免高频 capture() 累积监听器。
+  let activeEpoch = 0
+  if (source && !signal.aborted) {
+    const offEpoch = source.onActiveChange(() => { activeEpoch++ })
+    signal.addEventListener('abort', offEpoch, { once: true })
+  }
   const onActiveChange = (listener: (active: boolean) => void): (() => void) => {
     if (signal.aborted || !source) return () => {}
     const off = source.onActiveChange((next) => { if (!signal.aborted) listener(next) })
@@ -79,11 +88,31 @@ export function createBridgeLifecycle(signal: AbortSignal, source?: BridgeLifecy
     }
   }
   const capture = (getKey?: () => unknown, options?: { allowInactive?: boolean }): (() => boolean) => {
+    const allowInactive = Boolean(options?.allowInactive)
+    // 创建时已卸载，或前台任务在失活期间创建：永久失效（后续重新激活不得复活）
+    if (signal.aborted || (!allowInactive && !isActive())) {
+      return () => false
+    }
+    const capturedEpoch = activeEpoch
     const expected = getKey ? getKey() : undefined
+    // 单调失效锁存：一旦观测到失效（卸载、失活、激活代次漂移或业务主键变化），永久保持 false，
+    // 防止记录 A -> B -> A 切回或重新激活后旧任务错误复活。
+    let invalidated = false
     return () => {
-      if (signal.aborted) return false
-      if (!options?.allowInactive && !isActive()) return false
-      return getKey ? Object.is(getKey(), expected) : true
+      if (invalidated) return false
+      if (signal.aborted) {
+        invalidated = true
+        return false
+      }
+      if (!allowInactive && (activeEpoch !== capturedEpoch || !isActive())) {
+        invalidated = true
+        return false
+      }
+      if (getKey && !Object.is(getKey(), expected)) {
+        invalidated = true
+        return false
+      }
+      return true
     }
   }
   return { isMounted, isActive, onActiveChange, capture }

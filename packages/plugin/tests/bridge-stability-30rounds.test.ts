@@ -32,10 +32,12 @@ describe('F03 / REG: 同 Document 连续 30 轮挂载/失活/重激活/换单/�
     let activeMounts = 0
     let maxConcurrentMounts = 0
     let activeChangeEvents = 0
+    let preDeactivateBlocked = 0
     let staleBlocked = 0
     let validCommitted = 0
     const closeCalls: number[] = []
-    const pendingResolvers: Array<() => void> = []
+    const preDeactivateResolvers: Array<() => void> = []
+    const createPostReactivateTask: Array<() => () => void> = []
 
     const contract = defineBridgeApp<{ round: number; onClose: (round: number) => void }>(
       (props, ctx) => {
@@ -45,13 +47,25 @@ describe('F03 / REG: 同 Document 连续 30 轮挂载/失活/重激活/换单/�
           activeChangeEvents += 1
         })
         let currentKey = `round-${props.round}`
-        const isCurrent = ctx!.capture!(() => currentKey)
-        pendingResolvers.push(() => {
-          if (isCurrent()) {
-            validCommitted += 1
-            props.onClose(props.round)
+        // 失活前创建的前台任务：失活→重激活后必须永久失效
+        const preGuard = ctx!.capture!(() => currentKey)
+        preDeactivateResolvers.push(() => {
+          if (preGuard()) {
+            props.onClose(-props.round)
           } else {
-            staleBlocked += 1
+            preDeactivateBlocked += 1
+          }
+        })
+        // 重激活后创建的新前台任务：激活期内可提交，卸载后被拦截
+        createPostReactivateTask.push(() => {
+          const postGuard = ctx!.capture!(() => currentKey)
+          return () => {
+            if (postGuard()) {
+              validCommitted += 1
+              props.onClose(props.round)
+            } else {
+              staleBlocked += 1
+            }
           }
         })
 
@@ -118,16 +132,19 @@ describe('F03 / REG: 同 Document 连续 30 轮挂载/失活/重激活/换单/�
       active.value = true
       await flush(4)
 
-      // 奇数轮在激活期内完成异步任务，偶数轮先卸载再触发迟到异步返回
-      const trigger = pendingResolvers.shift()!
+      // 失活前创建的旧守卫在重激活后必须永久失效（不得复活）
+      preDeactivateResolvers.shift()!()
+
+      // 重激活后创建的新守卫：奇数轮激活期内提交，偶数轮先卸载再触发迟到返回
+      const triggerNew = createPostReactivateTask.shift()!()
       if (i % 2 === 1) {
-        trigger()
+        triggerNew()
         mounted.value = false
         await flush(4)
       } else {
         mounted.value = false
         await flush(4)
-        trigger()
+        triggerNew()
       }
       expect(activeMounts).toBe(0)
     }
@@ -136,6 +153,7 @@ describe('F03 / REG: 同 Document 连续 30 轮挂载/失活/重激活/换单/�
     expect(maxConcurrentMounts).toBe(1)
     expect(activeMounts).toBe(0)
     expect(activeChangeEvents).toBe(ROUNDS * 2)
+    expect(preDeactivateBlocked).toBe(ROUNDS)
     expect(validCommitted).toBe(15)
     expect(staleBlocked).toBe(15)
     expect(closeCalls).toEqual([1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29])

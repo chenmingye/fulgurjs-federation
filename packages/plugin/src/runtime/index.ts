@@ -41,8 +41,8 @@ export interface RemoteConfig {
   entry: string
   shareScope?: string
   /**
-   * 加载超时 ms，默认 15000。注意：超时只代表"调用方不再等待"，浏览器不会取消已发出的
-   * 动态 import——下一次调用复用同一条 in-flight 记录，不会重复初始化同一容器。
+   * 加载超时 ms，默认 15000。超时会立即结束本次等待并允许后续显式重试通过新查询参数穿透浏览器失败缓存，
+   * 避免单次加载重复空等；同一远程容器仍只会初始化一次。
    */
   timeout?: number
   /** 失败重试次数，默认 2（上限 10；配置期与运行时注册均校验，非法当场抛错） */
@@ -900,9 +900,10 @@ function createRuntime() {
     return diagnosticUrl(u).split(/[?#]/, 1)[0]
   }
 
+  const TIMEOUT_ERR = Symbol()
   function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      const t = setTimeout(() => reject(Object.assign(new Error(`等待超过 ${ms} 毫秒：${label}`), { _t: 1 })), ms)
+      const t = setTimeout(() => reject(Object.assign(new Error(`等待超过 ${ms} 毫秒：${label}`), { [TIMEOUT_ERR]: 1 })), ms)
       p.then(
         (v) => {
           clearTimeout(t)
@@ -943,11 +944,8 @@ function createRuntime() {
   }
 
   async function importEntry(url: string, remote: RemoteInternal): Promise<any> {
-    // WP6：单一 in-flight 记录——动态 import 无法取消，调用方超时只代表不再等待；
-    // 后续调用（含超时后的重试）复用同一条 promise，绝不重复发起同一 URL 的 import。
-    // 请求层失败（fetch error）后清除记录以允许真实重试。
-    // 失败缓存穿透：浏览器 module map 缓存 import 失败（同 URL 再 import 直接拒绝、零网络
-    // 请求），失败后的下一次尝试在 URL 上追加 fulgurjs_retry=<n> 才能穿透到网络层。
+    // 并发调用共享同一 in-flight 记录；若请求失败或超时，则释放记录并递增失败计数，
+    // 让后续显式重试通过 fulgurjs_retry=<n> 穿透浏览器 module map 失败缓存。
     const fails = remote.entryFailCounts.get(url) ?? 0
     const attemptUrl = fails > 0 ? `${url}${url.includes('?') ? '&' : '?'}fulgurjs_retry=${fails}` : url
     const cached = remote.entryInflight.get(url)
@@ -962,7 +960,7 @@ function createRuntime() {
       })
     }
     return withTimeout(inflight, remote.timeout ?? DEFAULT_TIMEOUT, `加载远程入口 ${sanitizeUrl(url)}`).catch((e) => {
-      if ((e as any)?._t && remote.entryInflight.get(url) === inflight) {
+      if ((e as any)?.[TIMEOUT_ERR] && remote.entryInflight.get(url) === inflight) {
         remote.entryInflight.delete(url)
         remote.entryFailCounts.set(url, fails + 1)
       }
@@ -1052,7 +1050,7 @@ function createRuntime() {
             lastErr = err
             // 领域错误（带 code）不重试；超时不重复等待同一挂起 URL（有 fallback 时继续切备用地址）
             if ((err as any)?.code) throw err
-            if ((err as any)?._t) break
+            if ((err as any)?.[TIMEOUT_ERR]) break
             if (attempt < maxRetries) {
               // WP6：指数退避封顶 + 随机抖动（防同批失败的重试风暴整齐共振）
               await sleep(Math.min(BACKOFF_MAX_MS, 200 * 2 ** attempt) * (1 - BACKOFF_JITTER * (1 - 2 * Math.random())))

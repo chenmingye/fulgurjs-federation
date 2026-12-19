@@ -277,20 +277,90 @@ describe('F02: KeepAlive 失活/重激活、active 控制与异步任务守卫',
       expect(childRouter.currentRoute.value.fullPath).toBe('/detail/2')
     })
 
-    // 同一实例业务记录变化：旧守卫立即失效
-    currentRecord = 'REC-2'
+    // 场景一（P0 整改）：曾因失活而失效的旧前台守卫，重新激活后不得复活
     expect(fgGuard()).toBe(false)
+    // 允许后台完成的任务在未卸载且记录未变时仍有效
+    expect(bgGuard()).toBe(true)
+
+    // 新激活期间创建的新前台守卫可正常生效
+    const freshFgGuard = capturedCtx!.capture!(() => currentRecord)
+    expect(freshFgGuard()).toBe(true)
+
+    // 场景二（P0 整改）：记录从 A -> B -> A，旧守卫一旦失效不得因切回 A 而重新返回 true
+    currentRecord = 'REC-2'
+    expect(freshFgGuard()).toBe(false)
+    expect(bgGuard()).toBe(false)
+    currentRecord = 'REC-1'
+    expect(freshFgGuard()).toBe(false)
     expect(bgGuard()).toBe(false)
 
     // 真正卸载：signal 中止、isMounted/isActive 为 false、监听器清理
+    const postReactivateGuard = capturedCtx!.capture!(() => currentRecord, { allowInactive: true })
+    expect(postReactivateGuard()).toBe(true)
     hostApp.unmount()
     await flush(6)
     expect(capturedCtx!.signal?.aborted).toBe(true)
     expect(capturedCtx!.isMounted?.()).toBe(false)
     expect(capturedCtx!.isActive?.()).toBe(false)
+    expect(postReactivateGuard()).toBe(false)
   })
 
-  it('React 宿主支持 active prop 切换激活/失活而不重挂子应用', async () => {
+  it('失活期间创建的前台守卫在重激活后不得生效；allowInactive 仅在未卸载且记录未变时有效；同态切换不误失效', async () => {
+    const events: boolean[] = []
+    let capturedCtx: VueBridgeAppContext | undefined
+    const activeProp = ref(true)
+    const contract = defineVueBridgeApp((_props, ctx) => {
+      capturedCtx = ctx
+      ctx?.onActiveChange?.((next) => events.push(next))
+      return createApp({ render: () => h('div', 'active-prop-child') })
+    })
+    const Host = createVueBridgeAppWithLoader(async () => ({ default: contract }))('sub/active-prop')
+    const el = document.createElement('div')
+    document.body.append(el)
+    const hostApp = createApp({
+      setup: () => () => h(Host, { active: activeProp.value }),
+    })
+    hostApp.mount(el)
+    await flush(8)
+
+    const initialGuard = capturedCtx!.capture!()
+    // 同态重复赋值（true -> true）不得触发多余通知或误失效守卫
+    activeProp.value = true
+    await flush(4)
+    expect(events).toEqual([])
+    expect(initialGuard()).toBe(true)
+
+    // 切到失活态
+    activeProp.value = false
+    await flush(4)
+    expect(events).toEqual([false])
+    expect(initialGuard()).toBe(false)
+
+    // 场景三（P0 整改）：在失活期间创建前台任务与后台任务
+    const createdWhileInactiveFg = capturedCtx!.capture!()
+    const createdWhileInactiveBg = capturedCtx!.capture!(undefined, { allowInactive: true })
+    expect(createdWhileInactiveFg()).toBe(false)
+    expect(createdWhileInactiveBg()).toBe(true)
+
+    // 重新激活：失活期间创建的前台任务与失活前的旧前台任务都不得复活
+    activeProp.value = true
+    await flush(4)
+    expect(events).toEqual([false, true])
+    expect(initialGuard()).toBe(false)
+    expect(createdWhileInactiveFg()).toBe(false)
+    expect(createdWhileInactiveBg()).toBe(true)
+
+    // 激活后新创建的前台任务正常生效
+    const afterReactivateFg = capturedCtx!.capture!()
+    expect(afterReactivateFg()).toBe(true)
+
+    hostApp.unmount()
+    await flush(4)
+    expect(createdWhileInactiveBg()).toBe(false)
+    expect(afterReactivateFg()).toBe(false)
+  })
+
+  it('React 宿主支持 active prop 切换激活/失活而不重挂子应用，且旧前台守卫重激活后不复活', async () => {
     const events: string[] = []
     let mountCount = 0
     let capturedCtx: ReactBridgeAppContext | undefined
@@ -332,6 +402,9 @@ describe('F02: KeepAlive 失活/重激活、active 控制与异步任务守卫',
     expect(mountCount).toBe(1)
     expect(capturedCtx?.isActive?.()).toBe(true)
     expect(events).toEqual(['off', 'on'])
+    // 重激活后旧前台守卫仍保持失效，新守卫正常生效
+    expect(guard()).toBe(false)
+    expect(capturedCtx!.capture!()()).toBe(true)
 
     await act(async () => { root.unmount() })
     expect(capturedCtx?.isMounted?.()).toBe(false)
@@ -401,6 +474,44 @@ describe('F07: 远程入口挂起超时不再在单次加载内重复空等并�
       const mod = await rt.loadRemote('hang-remote/App')
       expect(mod).toEqual({ ok: true })
       expect(initCalls).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('外部错误对象携带 _t 字段不会误触发超时短路，仍正常走 retries；并发双消费者共享单次初始化', async () => {
+    vi.resetModules()
+    ;(globalThis as any).__FULGURJS_RUNTIME__ = undefined
+    const rt = await import('../src/runtime/index')
+    vi.useFakeTimers()
+    try {
+      let attempts = 0
+      let initCalls = 0
+      rt.registerRemote({
+        name: 'ext-err-remote',
+        entry: '',
+        timeout: 500,
+        retries: 2,
+        promise: () => {
+          attempts++
+          if (attempts < 3) {
+            return Promise.reject(Object.assign(new Error('network blip'), { _t: 1 }))
+          }
+          return Promise.resolve({
+            name: 'ext-err-remote',
+            init: async () => { initCalls++ },
+            get: async (m: string) => ({ mod: m }),
+          })
+        },
+      })
+      const p1 = rt.loadRemote('ext-err-remote/A')
+      const p2 = rt.loadRemote('ext-err-remote/B')
+      await vi.advanceTimersByTimeAsync(2000)
+      const [m1, m2] = await Promise.all([p1, p2])
+      expect(attempts).toBe(3)
+      expect(initCalls).toBe(1)
+      expect(m1).toEqual({ mod: './A' })
+      expect(m2).toEqual({ mod: './B' })
     } finally {
       vi.useRealTimers()
     }

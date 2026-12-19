@@ -83,6 +83,32 @@ describe('F05: resolveBridgeRoutePath', () => {
     expect(external.pathname).toBe('/main/sub/order/9')
   })
 
+  it('支持协议相对 URL（//host/path）与非法 URL 安全降级', () => {
+    const allowedOrigin = 'http://localhost:8772'
+    const protoRel = resolveBridgeRoutePath('//localhost:8772/main/lowcode/form/external/fillout/1991476997793333250?a=1', {
+      prefixes: ['/main/lowcode', '/lowcode'],
+      allowedOrigins: [allowedOrigin],
+    })
+    expect(protoRel.external).toBe(false)
+    expect(protoRel.matched).toBe(true)
+    expect(protoRel.fullPath).toBe('/form/external/fillout/1991476997793333250?a=1')
+
+    const blockedProtoRel = resolveBridgeRoutePath('//evil.example/main/lowcode/form/1', {
+      prefixes: ['/main/lowcode'],
+      allowedOrigins: [allowedOrigin],
+    })
+    expect(blockedProtoRel.external).toBe(true)
+    expect(blockedProtoRel.matched).toBe(false)
+
+    const malformed = resolveBridgeRoutePath('http://[::1', {
+      prefixes: ['/main/lowcode'],
+      allowedOrigins: [allowedOrigin],
+    })
+    expect(malformed.external).toBe(true)
+    expect(malformed.matched).toBe(false)
+    expect(malformed.fullPath).toBe('/')
+  })
+
   it('空串、相对路径及未提供前缀时安全返回', () => {
     expect(resolveBridgeRoutePath('').fullPath).toBe('/')
     expect(resolveBridgeRoutePath('detail/1?a=1').fullPath).toBe('/detail/1?a=1')

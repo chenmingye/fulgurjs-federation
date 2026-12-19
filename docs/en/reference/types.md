@@ -84,7 +84,7 @@ Import from: `@fulgurjs/federation/react`, `@fulgurjs/federation/runtime`, `@ful
 | `name` | no | `string` | Runtime registration name matching the remote prefix in loading specs. |
 | `entry` | no | `string` | Remote container entry URL; runtime registration expects the actual entry file, not a business page. |
 | `shareScope` | yes | `string` | Sharing group name; scopes negotiate independently, default default. |
-| `timeout` | yes | `number` | Container wait limit, default 15000 ms; does not cancel browser dynamic import. |
+| `timeout` | yes | `number` | Container wait limit, default 15000 ms; on entry hang timeout it does not repeatedly wait on the same hanging attempt (fallback entries still switch), does not cancel native dynamic import, and subsequent explicit retries append `fulgurjs_retry` to bypass browser request coalescing. |
 | `retries` | yes | `number` | Retry count after load failure, integer 0–10; omitted inherits the remote registration default of 2. |
 | `fallback` | yes | `string[]` | Backup entry URLs tried in order after primary-entry failure. |
 | `breaker` | yes | `{ threshold?: number; resetMs?: number; }` | Breaker threshold and reset delay, default threshold=5 and resetMs=30000; values must be finite and positive. |
@@ -376,14 +376,39 @@ Import from `@fulgurjs/federation/vue`. Return type of `createBridgeSession`.
 | `renew` | no | `() => string` | Create, persist and return a new generation; do not call for token refresh. |
 | `clear` | no | `() => void` | Clear the generation and storage; controlled bridges unmount. |
 
+## BridgeLifecycle
+
+Import from `@fulgurjs/federation/vue`, `@fulgurjs/federation/react`. Inherited by bridge and unified application factory contexts for mount state, activation state, and async task guards.
+
+| Field | Optional | Type | Meaning |
+|---|---|---|---|
+| `isMounted` | no | `() => boolean` | Whether this instance is still mounted (not unmounted or invalidated). |
+| `isActive` | no | `() => boolean` | Whether this instance is currently active (combining host `active` prop and Vue `<KeepAlive>`). |
+| `onActiveChange` | no | `(listener: (active: boolean) => void) => () => void` | Subscribe to active/inactive transitions and return an unsubscribe callback (auto-cleaned on unmount). |
+| `capture` | no | `(getKey?: () => unknown, options?: { allowInactive?: boolean }) => () => boolean` | Capture mount generation and an optional business key; uses permanent invalidation semantics so deactivation (default foreground), key changes (including A→B→A), unmount, or creation while inactive permanently returns `false`. |
+
+## ResolveBridgeRoutePathOptions / ResolvedBridgeRoutePath
+
+Import from `@fulgurjs/federation/runtime`, `@fulgurjs/federation/vue`, `@fulgurjs/federation/react`. Options and return type of `resolveBridgeRoutePath(input, options?)`.
+
+| Type | Field | Type | Meaning |
+|---|---|---|---|
+| `ResolveBridgeRoutePathOptions` | `stripPrefixes?` | `string[]` | Segment-boundary longest-prefix match, stripped at most once without clipping sibling prefixes such as `/lowcode-v2`. |
+| `ResolveBridgeRoutePathOptions` | `allowedOrigins?` | `string[]` | Allowed origin allowlist for full URLs (wildcard `'*'` is rejected); non-matching origins return `external: true`. |
+| `ResolveBridgeRoutePathOptions` | `fallback?` | `string` | Fallback path for empty input, default `'/'`. |
+| `ResolveBridgeRoutePathOptions` | `stripTrailingSlash?` | `boolean` | Whether to trim redundant trailing slashes, default `true`. |
+| `ResolvedBridgeRoutePath` | `path` / `search` / `hash` / `fullPath` | `string` | Normalized path, query, hash, and combined fullPath (preserving Unicode query/hash). |
+| `ResolvedBridgeRoutePath` | `matched` / `external` / `matchedPrefix?` / `origin?` | `boolean` / `string` | Whether a prefix matched, whether the URL is external/malformed, the matched prefix, and normalized origin. |
+
 ## VueBridgeAppContext
 
-Import from `@fulgurjs/federation/vue`. The plugin supplies this second factory argument; business props are separate.
+Import from `@fulgurjs/federation/vue`. The plugin supplies this second factory argument; extends `BridgeLifecycle`, separate from business props.
 
 | Field | Optional | Type | Meaning |
 |---|---|---|---|
 | `signal` | yes | `AbortSignal` | Aborted when the session becomes invalid; check before asynchronous writes. |
 | `routing` | yes | `BridgeChildRoute` | Controlled route channel when the host enables URL synchronization; see the URL sync guide. |
+| `isMounted` / `isActive` / `onActiveChange` / `capture` | no | See `BridgeLifecycle` | Mount/active state queries and permanent-invalidation async task guard. |
 
 `hasBridgeMount(ctx)` queries this factory context's mode, without page-global state.
 
@@ -570,12 +595,13 @@ Import from: `@fulgurjs/federation/react`.
 
 ## ReactBridgeAppContext
 
-Import from `@fulgurjs/federation/react`. The plugin supplies this second factory argument; business props are separate.
+Import from `@fulgurjs/federation/react`. The plugin supplies this second factory argument; extends `BridgeLifecycle`, separate from business props.
 
 | Field | Optional | Type | Meaning |
 |---|---|---|---|
 | `signal` | yes | `AbortSignal` | Aborted when the session becomes invalid; check before asynchronous writes. |
 | `routing` | yes | `BridgeChildRoute` | Controlled route channel when the host enables URL synchronization; see the URL sync guide. |
+| `isMounted` / `isActive` / `onActiveChange` / `capture` | no | See `BridgeLifecycle` | Mount/active state queries and permanent-invalidation async task guard. |
 
 `hasBridgeMount(ctx)` queries this factory context's mode, without page-global state.
 
@@ -619,10 +645,10 @@ Return value of `createReactBridgeRouter`.
 |---|---|
 | Application<P extends object> | BridgeApp + `__fgBridgeProps?: P` + `start(target: string \| HTMLElement, ...props: {} extends P ? [props?: P] : [props: P]): Promise<ApplicationHandle>` |
 | ApplicationHandle | `element: HTMLElement`, `unmount(): void` |
-| VueApplicationContext | `mode: 'standalone' \| 'bridge'`, `signal: AbortSignal`, `routing?: BridgeChildRoute` |
+| VueApplicationContext | `mode: 'standalone' \| 'bridge'`, `signal: AbortSignal`, `routing?: BridgeChildRoute` + `BridgeLifecycle` |
 | VueApplicationSetup | `app: VueApp`, `router: VueRouterLike & { install(app: VueApp): void; isReady(): Promise<void> }` |
 | VueApplicationFactory<P> | `(props: P, context: VueApplicationContext) => VueApp \| VueApplicationSetup \| Promise<VueApp \| VueApplicationSetup>` |
-| ReactApplicationContext | `mode: 'standalone' \| 'bridge'`, `signal: AbortSignal`, `routing?: BridgeChildRoute` |
+| ReactApplicationContext | `mode: 'standalone' \| 'bridge'`, `signal: AbortSignal`, `routing?: BridgeChildRoute` + `BridgeLifecycle` |
 | ReactApplicationSetup | `element: ReactElement`, `dispose?: () => void` |
 | ReactApplicationFactory<P> | `(props: P, context: ReactApplicationContext) => ReactElement \| ReactApplicationSetup` |
 

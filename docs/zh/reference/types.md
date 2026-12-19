@@ -84,7 +84,7 @@ export type ShareScopeMap = Record<string, ShareScope>
 | `name` | no | `string` | 运行时注册名，与调用 spec 的远程前缀对应。 |
 | `entry` | no | `string` | 远程容器入口 URL；运行时注册填写实际入口文件，不是业务页面地址。 |
 | `shareScope` | yes | `string` | 共享分组名；不同作用域独立协商，默认 default。 |
-| `timeout` | yes | `number` | 容器加载等待上限，默认 15000 ms；不取消浏览器动态 import。 |
+| `timeout` | yes | `number` | 容器加载等待上限，默认 15000 ms；挂起超时时不再在同一挂起入口上重复空等重试（仍允许切换 fallback 备用入口），不取消浏览器原生动态 import，后续显式重试自动附带 `fulgurjs_retry` 穿透挂起请求合并。 |
 | `retries` | yes | `number` | 失败重试次数，默认 2（上限 10；配置期与运行时注册均校验，非法当场抛错） |
 | `fallback` | yes | `string[]` | 主入口失败后依次尝试的备用入口 URL 列表。 |
 | `breaker` | yes | `{ threshold?: number; resetMs?: number; }` | 熔断阈值和恢复等待，默认 threshold=5、resetMs=30000；数值须为有限正数。 |
@@ -375,14 +375,39 @@ Vue 页面解析和组件创建对象.
 | `renew` | no | `() => string` | 创建、保存并返回新的登录代次；不要在 token 刷新时调用。 |
 | `clear` | no | `() => void` | 清除代次及存储，受控桥接随之卸载。 |
 
+## BridgeLifecycle
+
+导入入口：`@fulgurjs/federation/vue`, `@fulgurjs/federation/react`。由桥接与统一应用工厂上下文继承，提供挂载态、激活态与异步任务守卫。
+
+| 字段 | 可省略 | 类型 | 说明 |
+|---|---|---|---|
+| `isMounted` | no | `() => boolean` | 当前实例是否仍处于挂载态（未卸载且未失效）。 |
+| `isActive` | no | `() => boolean` | 当前实例是否处于激活态（同时结合宿主 `active` prop 与 Vue `<KeepAlive>`）。 |
+| `onActiveChange` | no | `(listener: (active: boolean) => void) => () => void` | 订阅激活/失活切换，返回取消函数；实例卸载时自动清理。 |
+| `capture` | no | `(getKey?: () => unknown, options?: { allowInactive?: boolean }) => () => boolean` | 捕获当前挂载代次与可选业务键；采用永久失效语义，失活（默认前台任务）、换单（含 A→B→A）、卸载或失活态创建后永久返回 `false`。 |
+
+## ResolveBridgeRoutePathOptions / ResolvedBridgeRoutePath
+
+导入入口：`@fulgurjs/federation/runtime`, `@fulgurjs/federation/vue`, `@fulgurjs/federation/react`。`resolveBridgeRoutePath(input, options?)` 的配置与返回类型。
+
+| 类型 | 字段 | 类型 | 说明 |
+|---|---|---|---|
+| `ResolveBridgeRoutePathOptions` | `stripPrefixes?` | `string[]` | 按路径段最长前缀匹配，至多剥离一次，不误裁 `/lowcode-v2` 等相似前缀。 |
+| `ResolveBridgeRoutePathOptions` | `allowedOrigins?` | `string[]` | 允许解析的完整 URL 来源白名单（禁止通配符 `'*'`）；不匹配时返回 `external: true`。 |
+| `ResolveBridgeRoutePathOptions` | `fallback?` | `string` | 空输入时的兜底路径，默认 `'/'`。 |
+| `ResolveBridgeRoutePathOptions` | `stripTrailingSlash?` | `boolean` | 是否去除尾部多余斜杠，默认 `true`。 |
+| `ResolvedBridgeRoutePath` | `path` / `search` / `hash` / `fullPath` | `string` | 规范化后的路径、查询串、锚点与完整路径（保留中文 query/hash）。 |
+| `ResolvedBridgeRoutePath` | `matched` / `external` / `matchedPrefix?` / `origin?` | `boolean` / `string` | 是否命中前缀剥离、是否越权外链/非法 URL、命中前缀与规范化来源。 |
+
 ## VueBridgeAppContext
 
-导入入口：`@fulgurjs/federation/vue`。桥接工厂第二参数，由插件提供；不包含业务 props。
+导入入口：`@fulgurjs/federation/vue`。桥接工厂第二参数，由插件提供；继承 `BridgeLifecycle`，不包含业务 props。
 
 | 字段 | 可省略 | 类型 | 说明 |
 |---|---|---|---|
 | `signal` | yes | `AbortSignal` | 会话失效时取消；异步写回前检查 aborted。 |
 | `routing` | yes | `BridgeChildRoute` | 宿主开启 URL 同步时的受控路由通道，见 URL 同步指南。 |
+| `isMounted` / `isActive` / `onActiveChange` / `capture` | no | 见 `BridgeLifecycle` | 挂载/激活态查询与永久失效异步任务守卫。 |
 
 `hasBridgeMount(ctx)` 查询该工厂上下文的运行形态；不读取页面全局状态。
 
@@ -569,12 +594,13 @@ React 页面解析和组件创建对象.
 
 ## ReactBridgeAppContext
 
-导入入口：`@fulgurjs/federation/react`。桥接工厂第二参数，由插件提供；不包含业务 props。
+导入入口：`@fulgurjs/federation/react`。桥接工厂第二参数，由插件提供；继承 `BridgeLifecycle`，不包含业务 props。
 
 | 字段 | 可省略 | 类型 | 说明 |
 |---|---|---|---|
 | `signal` | yes | `AbortSignal` | 会话失效时取消；异步写回前检查 aborted。 |
 | `routing` | yes | `BridgeChildRoute` | 宿主开启 URL 同步时的受控路由通道，见 URL 同步指南。 |
+| `isMounted` / `isActive` / `onActiveChange` / `capture` | no | 见 `BridgeLifecycle` | 挂载/激活态查询与永久失效异步任务守卫。 |
 
 `hasBridgeMount(ctx)` 查询该工厂上下文的运行形态；不读取页面全局状态。
 
@@ -618,10 +644,10 @@ import type { ReactBridgeRouterConnection } from '@fulgurjs/federation/react'
 |---|---|
 | Application<P extends object> | BridgeApp + `__fgBridgeProps?: P` + `start(target: string \| HTMLElement, ...props: {} extends P ? [props?: P] : [props: P]): Promise<ApplicationHandle>` |
 | ApplicationHandle | `element: HTMLElement`, `unmount(): void` |
-| VueApplicationContext | `mode: 'standalone' \| 'bridge'`, `signal: AbortSignal`, `routing?: BridgeChildRoute` |
+| VueApplicationContext | `mode: 'standalone' \| 'bridge'`, `signal: AbortSignal`, `routing?: BridgeChildRoute` + `BridgeLifecycle` |
 | VueApplicationSetup | `app: VueApp`, `router: VueRouterLike & { install(app: VueApp): void; isReady(): Promise<void> }` |
 | VueApplicationFactory<P> | `(props: P, context: VueApplicationContext) => VueApp \| VueApplicationSetup \| Promise<VueApp \| VueApplicationSetup>` |
-| ReactApplicationContext | `mode: 'standalone' \| 'bridge'`, `signal: AbortSignal`, `routing?: BridgeChildRoute` |
+| ReactApplicationContext | `mode: 'standalone' \| 'bridge'`, `signal: AbortSignal`, `routing?: BridgeChildRoute` + `BridgeLifecycle` |
 | ReactApplicationSetup | `element: ReactElement`, `dispose?: () => void` |
 | ReactApplicationFactory<P> | `(props: P, context: ReactApplicationContext) => ReactElement \| ReactApplicationSetup` |
 

@@ -152,9 +152,24 @@ Both ends side by side:
 | spec | Full `<remote>/<expose>`, same resolution rules as `remoteComponent`; no remotePrefixes/schema/deriveSpec | Same on the left |
 | Default error placeholder | Diagnostic message (error code + root cause + fix) + "Retry load / Refresh page" | Same on the left |
 
-## `appProps` snapshot semantics (important)
+## `appProps` snapshot semantics and multi-instance callback isolation (important)
+
+**Separation of responsibilities**:
+- **`AppContext` (`getContext` / `provideAppContext`) is for page-level shared capabilities only**: current user, tenant, locale, live credential getter (`getToken`), host global dictionaries, or shared stores. All bridge instances on the same page share one page-level context; never put per-dialog close/save/approval callbacks into `getContext`, or concurrent dialogs and reverse-order closes will overwrite each other.
+- **`appProps` is for instance-scoped data and callbacks**: pass per-dialog or per-tab `recordId`, initial path, `onClose`, `onSuccess`, and `onSubmit` exclusively via `:app-props` / `appProps`. Each mount container receives its own isolated snapshot, keeping concurrent mounts, slow-A/fast-B races, nested dialogs, and reverse-order closes 100% isolated.
 
 **Top-level fields are shallow-copied at mount time**; nested objects/reactive stores/functions keep their original references. Later top-level replacements are **not tracked and do not re-render the child app** — to reset, rebuild explicitly with `:key`/key.
+
+## Activation, deactivation, and async task guards (KeepAlive / `active`)
+
+When a remote child app is deactivated inside Vue `<KeepAlive>` or hidden by the host, it stays mounted (preserving form state and route position), but in-flight async requests may resolve after leaving the page, switching records, or unmounting.
+
+- **Host side**: both `createVueBridgeApp` and `createReactBridgeApp` accept an optional `active?: boolean` prop (default `true`); Vue hosts also merge `<KeepAlive>` `onDeactivated` / `onActivated` automatically. Deactivating does not unmount or remount the child app, and reactivating resyncs routing automatically.
+- **Child side**: the second factory argument `ctx` in `defineBridgeApp` / `defineApplication` exposes lifecycle queries and async guards:
+  - `ctx.isMounted()`: whether this instance is still mounted;
+  - `ctx.isActive()`: whether this instance is currently active;
+  - `ctx.onActiveChange((active) => ...)`: subscribes to active/inactive transitions and returns an unsubscribe function (auto-cleaned on unmount);
+  - `ctx.capture(getKey?, options?)`: captures the current mount generation and an optional business key getter (e.g. `() => recordId`), returning a `() => boolean` guard. Guards use **permanent invalidation (no revival)**: once invalidated by deactivation (default foreground tasks), a key change (even after switching `A → B → A`), unmount, or session recreation, the old guard permanently returns `false` and never revives upon reactivation or returning to record `A`; foreground guards created while inactive are immediately invalidated. Pass `{ allowInactive: true }` to allow background tasks across deactivation, while still permanently invalidating on unmount, session recreation, or key changes.
 
 Host closures are not passed to the child app automatically. Three channels for live data, choose as needed:
 
