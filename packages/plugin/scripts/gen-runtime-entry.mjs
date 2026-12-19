@@ -16,6 +16,7 @@ fs.writeFileSync(path.join(dist, 'runtime-entry.js'), [
   'export { initSharing, registerShare, registerRemotes, registerRemote, registerPlugins, loadShare, loadRemote, getLoadedShare, pinLoadedShare, getContainer, preloadRemote, parseSpec, getRuntime, shareScopeMap, unwrapDefault, version, clearSessionState } from "./runtime.js";',
   'export { provideAppContext, getAppContext, requireAppContext, clearAppContext } from "./context.js";',
   'export { definePages, validatePages } from "./pages.js";',
+  'export { resolveBridgeRoutePath } from "./bridge-route-path.js";',
   'export const remoteSchema = {};',
   '',
 ].join('\n'))
@@ -26,6 +27,7 @@ fs.writeFileSync(path.join(dist, 'vue.js'), [
   'export { initSharing, registerShare, registerRemotes, registerRemote, registerPlugins, loadShare, loadRemote, getLoadedShare, pinLoadedShare, getContainer, preloadRemote, parseSpec, getRuntime, shareScopeMap, unwrapDefault, version, clearSessionState } from "./runtime.js";',
   'export { provideAppContext, getAppContext, requireAppContext, clearAppContext } from "./context.js";',
   'export { definePages, validatePages } from "./pages.js";',
+  'export { resolveBridgeRoutePath } from "./bridge-route-path.js";',
   'import { loadRemote } from "./runtime.js";',
   'import { createRemoteComponent, createHostPages as createHostPagesWithLoader } from "./vue-adapter.js";',
   'import { defineBridgeApp as defineVueBridgeApp } from "./bridge-app-vue.js";',
@@ -54,6 +56,7 @@ fs.writeFileSync(path.join(dist, 'react.js'), [
   'export { initSharing, registerShare, registerRemotes, registerRemote, registerPlugins, loadShare, loadRemote, getLoadedShare, pinLoadedShare, getContainer, preloadRemote, parseSpec, getRuntime, shareScopeMap, unwrapDefault, version, clearSessionState } from "./runtime.js";',
   'export { provideAppContext, getAppContext, requireAppContext, clearAppContext } from "./context.js";',
   'export { definePages, validatePages } from "./pages.js";',
+  'export { resolveBridgeRoutePath } from "./bridge-route-path.js";',
   'import { loadRemote } from "./runtime.js";',
   'import { createRemoteComponent, createUseLoadRemote, RemoteErrorBoundary, createReactHostPages as createReactHostPagesWithLoader } from "./react-adapter.js";',
   'import { defineBridgeApp as defineReactBridgeApp } from "./bridge-app-react.js";',

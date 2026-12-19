@@ -52,10 +52,17 @@ export interface BridgeChildRoute {
   go(delta: number): void
 }
 
+/** 宿主传递给子应用的激活状态源（内部桥接协议；KeepAlive / active prop 驱动） */
+export interface BridgeLifecycleSource {
+  isActive(): boolean
+  onActiveChange(listener: (active: boolean) => void): () => void
+}
+
 /** 挂载控制参数（mount 第三参数；不混入业务 props） */
 export interface BridgeMountOptions {
   signal?: AbortSignal
   routing?: BridgeChildRoute
+  lifecycle?: BridgeLifecycleSource
 }
 
 /** 子应用路由协议声明（defineBridgeApp(工厂, { routing: true }) 时写入） */

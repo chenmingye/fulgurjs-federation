@@ -902,7 +902,7 @@ function createRuntime() {
 
   function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error(`等待超过 ${ms} 毫秒：${label}`)), ms)
+      const t = setTimeout(() => reject(Object.assign(new Error(`等待超过 ${ms} 毫秒：${label}`), { _t: 1 })), ms)
       p.then(
         (v) => {
           clearTimeout(t)
@@ -955,11 +955,19 @@ function createRuntime() {
     if (!cached) {
       remote.entryInflight.set(url, inflight)
       inflight.catch(() => {
-        remote.entryInflight.delete(url)
-        remote.entryFailCounts.set(url, (remote.entryFailCounts.get(url) ?? 0) + 1)
+        if (remote.entryInflight.get(url) === inflight) {
+          remote.entryInflight.delete(url)
+          remote.entryFailCounts.set(url, fails + 1)
+        }
       })
     }
-    return withTimeout(inflight, remote.timeout ?? DEFAULT_TIMEOUT, `加载远程入口 ${sanitizeUrl(url)}`)
+    return withTimeout(inflight, remote.timeout ?? DEFAULT_TIMEOUT, `加载远程入口 ${sanitizeUrl(url)}`).catch((e) => {
+      if ((e as any)?._t && remote.entryInflight.get(url) === inflight) {
+        remote.entryInflight.delete(url)
+        remote.entryFailCounts.set(url, fails + 1)
+      }
+      throw e
+    })
   }
 
   function assertContainerScope(container: any, remoteName: string, scopeKey: string): void {
@@ -1042,8 +1050,9 @@ function createRuntime() {
             break
           } catch (err) {
             lastErr = err
-            // 领域错误（带 code）不重试，直接失败
+            // 领域错误（带 code）不重试；超时不重复等待同一挂起 URL（有 fallback 时继续切备用地址）
             if ((err as any)?.code) throw err
+            if ((err as any)?._t) break
             if (attempt < maxRetries) {
               // WP6：指数退避封顶 + 随机抖动（防同批失败的重试风暴整齐共振）
               await sleep(Math.min(BACKOFF_MAX_MS, 200 * 2 ** attempt) * (1 - BACKOFF_JITTER * (1 - 2 * Math.random())))

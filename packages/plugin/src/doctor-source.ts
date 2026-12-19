@@ -104,15 +104,27 @@ export async function runSourceDoctor(configPath: string): Promise<SourceDoctorR
   }
   const html = path.join(root, 'index.html')
   let hasEntry = false
+  const classicHtmlScripts: string[] = []
   if (fs.existsSync(html)) for (const tag of fs.readFileSync(html, 'utf8').matchAll(/<script\b[^>]*>/gi)) {
     const entry = tag[0].match(/\bsrc=["']([^"']+)["']/i)?.[1]
-    if (!entry || !/\btype=["']module["']/i.test(tag[0]) || /^(?:https?:)?\/\//.test(entry)) continue
+    if (!entry) continue
+    if (!/\btype=["']module["']/i.test(tag[0])) {
+      classicHtmlScripts.push(entry)
+      continue
+    }
+    if (/^(?:https?:)?\/\//.test(entry)) continue
     const file = resolveSource(entry.replace(/^\//, ''))
     if (file) { pending.push(file); hasEntry = true }
     else {
       complete = false
       add('index.html 入口', 'FAIL', `本地 module 入口不存在：${entry}`, '入口引用无法解析，不能只检查 expose 路径。', '修正 index.html script src，或恢复实际入口；自定义虚拟入口使用其插件构建检查核实。')
     }
+  }
+  const hasExposes = Object.keys(options.exposes ?? {}).length > 0
+  if (hasExposes && classicHtmlScripts.length > 0) {
+    add('index.html 非模块脚本', 'WARN', `index.html 包含 ${classicHtmlScripts.length} 个非 module 脚本（如 ${classicHtmlScripts[0]}），联邦加载时不会自动执行。`,
+      '宿主通过 remoteEntry.js 加载远程模块，不会解析子应用的 index.html。',
+      '如该脚本提供运行时依赖或全局初始化，请改为 ESM 导入或移入 setup / defineApplication；仅独立部署使用的脚本可忽略。')
   }
   if (Object.keys(options.remotes ?? {}).length && !hasEntry) complete = false
   await init
@@ -187,6 +199,34 @@ export async function runSourceDoctor(configPath: string): Promise<SourceDoctorR
           '自动生成声明只用于类型；不能被组件/工具注册器作为运行模块执行。其他 exclude 配置需人工核实。',
           '在 glob 中排除 **/*.d.ts 和应用装配目录；不要导入生成声明的内容。')
       }
+    }
+    if (/\b(?:window|globalThis)\.(?:mainRouter|mainAppProps|__POWERED_BY_QIANKUN__|__MICRO_APP_ENVIRONMENT__|\$wujie)\b/.test(code)) {
+      add(file, 'WARN', '发现旧微前端/宿主全局变量依赖（如 window.mainRouter / mainAppProps / qiankun / wujie）。',
+        '模块联邦默认不伪造旧微前端全局变量，多实例并发时依赖全局对象也易串扰。',
+        '共享会话与用户能力改用 getAppContext()，实例专属回调改由 appProps 传入，运行模式判定改用 hasBridgeMount()。')
+    }
+    if (/\b(?:window\.)?(?:parent|top)\.postMessage\s*\(/.test(code)) {
+      add(file, 'WARN', '发现向 parent/top 发送 postMessage，需核对嵌入运行环境。',
+        '模块联邦与宿主同窗口运行（window.parent === window），不再经过 iframe 通道，向自身发消息可能触发自循环或漏收。',
+        '同页联邦回调改由 appProps 传入（如 onClose/onSuccess）；确需兼容独立 iframe 或跨窗口通信时请判断 window.parent !== window。')
+    }
+    if (/(?:getContext\s*:\s*(?:\([^)]*\)|\w+)\s*=>\s*\(?\s*\{|provideAppContext\s*\(\s*\{)[\s\S]{0,400}?(?:^|[,{\s])(?:on(?:Close|Cancel|Ok|Confirm|Success|Submit|Save|Done)|closeModal|handleClose)\s*:/m.test(code)) {
+      add(file, 'WARN', '疑似在 getContext / provideAppContext 中传入弹窗或实例级回调。',
+        'AppContext 是页面级共享上下文（浅合并），多个并发弹窗或子应用实例传入同名回调会互相覆盖。',
+        '页面级登录/租户/token getter 保留在 getContext；弹窗关闭、保存回调、记录 ID 等实例专属数据改由 appProps 分实例传递。')
+    }
+    if (hasExposes && /\bnew\s+(?:Shared)?Worker\s*\(\s*["'](?:\/|\.\.?\/)/.test(code)) {
+      add(file, 'WARN', '远程源码使用相对或根路径字符串创建 Worker，联邦模式下可能按宿主域名/路径解析失败。',
+        '子应用挂载到宿主域名或子路径后，字符串路径会以宿主页面 URL 为基准解析。',
+        '改用 new Worker(new URL("./worker.ts", import.meta.url), { type: "module" }) 或 Vite ?worker 导入，确保路径锚定子应用构建产物。')
+    }
+  }
+  if (hasExposes && hasEntry) {
+    const allCode = [...sources.values()].join('\n')
+    if (!/\bdefineApplication\s*(?:<[^>]*>)?\s*\(/.test(allCode) && /\bdefineBridgeApp\s*(?:<[^>]*>)?\s*\(/.test(allCode) && /\b(?:createApp|createRoot)\s*\(/.test(allCode)) {
+      add('独立与联邦初始化一致性', 'WARN', '同时存在独立入口与 defineBridgeApp，但未复用 defineApplication 统一装配。',
+        '独立 main 与联邦桥接分写两套初始化容易遗漏插件、全局组件、指令或错误处理。',
+        '建议用 defineApplication 合并独立启动与联邦桥接装配，或将公共初始化抽离为共享辅助函数。')
     }
   }
   const shared = Array.isArray(options.shared) ? options.shared : Object.keys(options.shared ?? {})

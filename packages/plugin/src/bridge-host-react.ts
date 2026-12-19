@@ -29,9 +29,11 @@ import {
   assertBridgeOptions,
   assertControlledSessionKey,
   acquireBridgeSession,
+  createBridgeActivation,
   releaseBridgeSession,
   resolveBridgeContext,
   withBridgeTimeout,
+  type BridgeActivationController,
   type BridgeApp,
 } from './bridge-core'
 import { diagnosticMessage } from './runtime/errors'
@@ -115,12 +117,12 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
   return function createReactBridgeApp<P = FgTypeAuto, S extends string = string>(
     spec: S & FgBridgeEntry<S>,
     options: ReactBridgeAppOptions = {},
-  ): ComponentType<{ appProps?: FgResolvedBridgeProps<P, S>; sessionKey?: string | null; routing?: BridgeHostRouting }> {
+  ): ComponentType<{ appProps?: FgResolvedBridgeProps<P, S>; sessionKey?: string | null; routing?: BridgeHostRouting; active?: boolean }> {
     type ResolvedProps = FgResolvedBridgeProps<P, S>
     assertBridgeOptions(`createReactBridgeApp("${spec}")`, options)
     const displayName = 'FulgurjsBridge_' + spec.replace(/[^A-Za-z0-9_-]/g, '_')
 
-    function BridgeHost(props: { appProps?: ResolvedProps; sessionKey?: string | null; routing?: BridgeHostRouting }): ReactNode {
+    function BridgeHost(props: { appProps?: ResolvedProps; sessionKey?: string | null; routing?: BridgeHostRouting; active?: boolean }): ReactNode {
       const [status, setStatus] = useState<BridgeStatus>('idle')
       const [error, setError] = useState<unknown>(undefined)
       const [attempt, setAttempt] = useState(0)
@@ -132,12 +134,19 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
       const acquiredRef = useRef<string | undefined>(undefined)
       /** unmount 抛错后封锁：容器清理状态不明，不得再启动新实例（BN09） */
       const blockedRef = useRef(false)
-      /** 当前代次的路由通道与作废信号（URL 同步启用时存在） */
+      /** 当前代次的路由通道、激活态控制器与作废信号 */
       const channelRef = useRef<RoutingChannel | undefined>(undefined)
       const abortRef = useRef<AbortController | undefined>(undefined)
+      const activationRef = useRef<BridgeActivationController | undefined>(undefined)
       // 最新 props 引用（挂载快照读这里；appProps 引用变化不进 effect 依赖 → 不重挂）
       const latest = useRef(props)
       latest.current = props
+
+      useEffect(() => {
+        const on = props.active !== false
+        activationRef.current?.setActive(on)
+        channelRef.current?.setActive(on)
+      }, [props.active])
 
       useEffect(() => {
         if (blockedRef.current) return
@@ -153,6 +162,8 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
         const disposeChannel = (): void => {
           channelRef.current?.dispose()
           channelRef.current = undefined
+          activationRef.current?.dispose()
+          activationRef.current = undefined
           abortRef.current?.abort()
           abortRef.current = undefined
         }
@@ -186,7 +197,12 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
             contractRef.current = contract
             // 3) 挂载（首次根提交语义由契约实现保证；appProps 挂载时浅拷贝快照）
             abortRef.current = new AbortController()
-            let mountOptions: { signal: AbortSignal; routing?: RoutingChannel } = { signal: abortRef.current.signal }
+            const isActive = latest.current.active !== false
+            activationRef.current = createBridgeActivation(isActive)
+            let mountOptions: { signal: AbortSignal; routing?: RoutingChannel; lifecycle: BridgeActivationController } = {
+              signal: abortRef.current.signal,
+              lifecycle: activationRef.current,
+            }
             const routing = latest.current.routing
             if (routing) {
               // URL 同步（§4.1）：协议校验 → 建通道（前缀登记冲突 MFU-030；通道构造读取
@@ -194,7 +210,8 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
               assertBridgeRoutingProtocol(spec, contract)
               if (generationRef.current !== myGen) return
               channelRef.current = new RoutingChannel(`bridge-react:${spec}:${myGen}`, routing.basePath, routing.navigation, spec)
-              mountOptions = { signal: abortRef.current.signal, routing: channelRef.current }
+              if (!isActive) channelRef.current.setActive(false)
+              mountOptions = { signal: abortRef.current.signal, routing: channelRef.current, lifecycle: activationRef.current }
             }
             // mount 边界单点包装（5.5.0）：子应用契约原样抛出的原始错误 → MFU-016（真实
             // spec + phase + cause）；其余校验/加载错误已是 FgError 诊断，保持原语义
@@ -262,6 +279,6 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
       return createElement(Fragment, null, children)
     }
     ;(BridgeHost as { displayName?: string }).displayName = displayName
-    return BridgeHost as ComponentType<{ appProps?: ResolvedProps; sessionKey?: string | null; routing?: BridgeHostRouting }>
+    return BridgeHost as ComponentType<{ appProps?: ResolvedProps; sessionKey?: string | null; routing?: BridgeHostRouting; active?: boolean }>
   }
 }

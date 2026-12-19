@@ -15,16 +15,15 @@
  * 本文件零 React：/vue 导入图隔离由 tests/runtime-entry-graph.test.ts 守护。
  */
 import type { App as VueApp } from 'vue'
-import { markBridgeMount } from './bridge-core'
-import type { BridgeApp } from './bridge-core'
-import type { BridgeChildRoute, VueRouterLike } from './bridge-router-core'
+import { createBridgeLifecycle, markBridgeMount, type BridgeApp, type BridgeLifecycle } from './bridge-core'
+import type { BridgeChildRoute, BridgeMountOptions, VueRouterLike } from './bridge-router-core'
 import { installVueBridgeRouter, type VueBridgeRouterConnection } from './bridge-router-vue'
 import { createApplication, type Application } from './application-core'
 
-export type { BridgeApp } from './bridge-core'
+export type { BridgeApp, BridgeLifecycle } from './bridge-core'
 
 /** 工厂第二参数：挂载生命周期与路由通道（URL 同步；不混入业务 props） */
-export interface VueBridgeAppContext {
+export interface VueBridgeAppContext extends Partial<BridgeLifecycle> {
   /** 会话代次信号（登出/换代即 aborted；异步写回前必须检查） */
   signal?: AbortSignal
   /** 路由通道（宿主启用 URL 同步时存在）；配 connectVueBridgeRouter 使用 */
@@ -97,10 +96,12 @@ export function defineBridgeApp<P extends object = Record<string, unknown>>(
   return createVueAppContract(factory, options, 'bridge')
 }
 
-export interface VueApplicationContext extends VueBridgeAppContext {
+export interface VueApplicationContext extends BridgeLifecycle {
   mode: 'standalone' | 'bridge'
   /** Always present; aborts when this application instance is stopped. */
   signal: AbortSignal
+  /** 路由通道（宿主启用 URL 同步时存在）；配 connectVueBridgeRouter 使用 */
+  routing?: BridgeChildRoute
 }
 
 export interface VueApplicationSetup extends VueBridgeAppSetup {
@@ -117,7 +118,15 @@ export function defineApplication<P extends object = Record<string, unknown>>(
   options: DefineVueBridgeAppOptions = {},
 ): Application<P> {
   const contract = (mode: VueApplicationContext['mode']) => createVueAppContract<P>((props, ctx) => {
-    const context: VueApplicationContext = { ...ctx, mode, signal: ctx!.signal! }
+    const context: VueApplicationContext = {
+      ...ctx,
+      mode,
+      signal: ctx!.signal!,
+      isMounted: ctx!.isMounted!,
+      isActive: ctx!.isActive!,
+      onActiveChange: ctx!.onActiveChange!,
+      capture: ctx!.capture!,
+    }
     if (mode === 'bridge') markBridgeMount(context)
     return factory(props, context)
   }, options, mode, true)
@@ -156,14 +165,18 @@ function createVueAppContract<P extends object>(
     // 同步工厂保持同步语义（容器占用/工厂抛错同步抛，BN03/BN02 口径不变）；
     // Promise 工厂（URL 同步初始路由准备）走异步续体：挂起期间作废（signal aborted）
     // 则结果丢弃不落挂（迟到初始化不得复活，BN06 同源语义）。
-    mount(el: HTMLElement, props?: Record<string, unknown>, mountOptions?: { signal?: AbortSignal; routing?: BridgeChildRoute }): void | Promise<void> {
+    mount(el: HTMLElement, props?: Record<string, unknown>, mountOptions?: BridgeMountOptions): void | Promise<void> {
       if (appsByEl.has(el)) {
         throw new Error('同一容器 el 已挂载本桥接应用（容器已被占用）。同一容器未卸载前重复 mount 是契约违例——先 unmount 再 mount。')
       }
       // 浅拷贝顶层字段（挂载时快照；嵌套对象/函数保留原引用，任务书 §4.2）
       const snapshot = { ...(props ?? {}) }
       const controller = new AbortController()
-      const ctx: VueBridgeAppContext = { signal: controller.signal, routing: mountOptions?.routing }
+      const ctx: VueBridgeAppContext = {
+        signal: controller.signal,
+        routing: mountOptions?.routing,
+        ...createBridgeLifecycle(controller.signal, mountOptions?.lifecycle),
+      }
       if (mode === 'bridge') markBridgeMount(ctx)
       const abort = () => controller.abort()
       mountOptions?.signal?.addEventListener('abort', abort, { once: true })

@@ -26,6 +26,8 @@ export { provideAppContext, getAppContext, requireAppContext, clearAppContext } 
 export type { AppContext } from './context'
 export { definePages, validatePages } from './pages'
 export type { PageRouteLike, PagesOptions, PageViolation, RemoteSchemaEntry } from './pages'
+export { resolveBridgeRoutePath } from './bridge-route-path'
+export type { ResolveBridgeRoutePathOptions, ResolvedBridgeRoutePath } from './bridge-route-path'
 import type { RemoteSchemaEntry } from './pages'
 export type RemoteSchema = Record<string, RemoteSchemaEntry>
 /** 无插件转换的场景（构建、Node 导入）如实返回空清单。 */

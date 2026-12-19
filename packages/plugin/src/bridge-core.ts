@@ -14,7 +14,80 @@ import {
   invalidBridgeContractError,
   invalidSessionKeyError,
 } from './bridge-errors'
-import type { BridgeMountOptions, BridgeRoutingProtocol } from './bridge-router-core'
+import type { BridgeLifecycleSource, BridgeMountOptions, BridgeRoutingProtocol } from './bridge-router-core'
+
+/** 子应用实例生命周期能力（由桥接/独立启动上下文提供；支持 KeepAlive 失活感知与异步结果守卫） */
+export interface BridgeLifecycle {
+  /** 当前实例是否尚未卸载/作废（缓存失活时仍为 true，真正卸载或换会话后为 false） */
+  isMounted(): boolean
+  /** 当前实例是否已挂载且处于激活（前台可见）状态；失活或卸载后为 false */
+  isActive(): boolean
+  /** 订阅激活/失活状态切换（仅在真实变化时触发；卸载时自动清理全部监听） */
+  onActiveChange(listener: (active: boolean) => void): () => void
+  /**
+   * 捕获当前实例快照（可选传入业务主键 getter），在异步操作完成后判断结果是否仍有效：
+   * 默认要求未卸载且当前激活（allowInactive: true 时仅要求未卸载），且业务主键未变化。
+   */
+  capture(getKey?: () => unknown, options?: { allowInactive?: boolean }): () => boolean
+}
+
+export interface BridgeActivationController extends BridgeLifecycleSource {
+  setActive(active: boolean): void
+  dispose(): void
+}
+
+/** 宿主侧按挂载代次创建的激活状态控制器（KeepAlive/active prop 变更时通知子应用，卸载时只清理一次） */
+export function createBridgeActivation(initialActive = true): BridgeActivationController {
+  let active = initialActive
+  let disposed = false
+  const listeners = new Set<(active: boolean) => void>()
+  return {
+    isActive: () => !disposed && active,
+    onActiveChange(listener) {
+      if (disposed) return () => {}
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    setActive(next) {
+      if (disposed || active === next) return
+      active = next
+      for (const fn of [...listeners]) {
+        try { fn(active) } catch (e) { console.error('[fulgurjs] 桥接激活状态监听异常（已隔离）：', e) }
+      }
+    },
+    dispose() {
+      if (disposed) return
+      disposed = true
+      active = false
+      listeners.clear()
+    },
+  }
+}
+
+/** 子应用侧生命周期视图：绑定实例 signal 与可选宿主激活源（独立启动无 source 时默认激活直到卸载） */
+export function createBridgeLifecycle(signal: AbortSignal, source?: BridgeLifecycleSource): BridgeLifecycle {
+  const isMounted = () => !signal.aborted
+  const isActive = () => !signal.aborted && (source ? source.isActive() : true)
+  const onActiveChange = (listener: (active: boolean) => void): (() => void) => {
+    if (signal.aborted || !source) return () => {}
+    const off = source.onActiveChange((next) => { if (!signal.aborted) listener(next) })
+    const onAbort = () => off()
+    signal.addEventListener('abort', onAbort, { once: true })
+    return () => {
+      signal.removeEventListener('abort', onAbort)
+      off()
+    }
+  }
+  const capture = (getKey?: () => unknown, options?: { allowInactive?: boolean }): (() => boolean) => {
+    const expected = getKey ? getKey() : undefined
+    return () => {
+      if (signal.aborted) return false
+      if (!options?.allowInactive && !isActive()) return false
+      return getKey ? Object.is(getKey(), expected) : true
+    }
+  }
+  return { isMounted, isActive, onActiveChange, capture }
+}
 
 /** 子应用桥接契约（远程 ./bridge 模块的默认导出；任务书 §3.2） */
 export interface BridgeApp {

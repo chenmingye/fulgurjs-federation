@@ -461,7 +461,7 @@ const RemoteVueApp = createReactBridgeApp<P>('vue-remote/bridge', {
 | 项 | `createVueBridgeApp`（Vue 宿主） | `createReactBridgeApp`（React 宿主） |
 |---|---|---|
 | 工厂选项 | `loadingComponent?` `errorComponent?`（收到 `error` prop，完全接管） `retries?`（0–10 整数） `timeout?`（正有限 ms） `getContext?` `session?` `sessionStorageKey?` | `fallback?`（pending 占位） `error?`（节点或 `(error, retry) => ReactNode`） `retries?` `timeout?` `getContext?` |
-| 返回组件 props | `appProps: P`（业务数据）+ `sessionKey?: string \| null`（控制参数，不混入业务 props） | 同左，`ComponentType<{ appProps: P; sessionKey?: string \| null }>` |
+| 返回组件 props | `appProps: P`（业务数据与实例专属回调）+ `sessionKey?: string \| null`（控制参数）+ `active?: boolean`（默认 `true`，控制失活/激活而不重挂） | 同左，`ComponentType<{ appProps: P; sessionKey?: string \| null; active?: boolean }>` |
 | 泛型 | `createVueBridgeApp<P>(spec, options?)`，P 只约束 `appProps` | 同左 |
 | spec | 完整 `<remote>/<expose>`，与 `remoteComponent` 同一解析规则；无 remotePrefixes/schema/deriveSpec | 同左 |
 | 默认错误占位 | 中文诊断（错误码+根因+修法）+「重试加载 / 刷新页面重试」 | 同左 |
@@ -519,6 +519,9 @@ export const bridgeSession = createBridgeSession()
 | `connectVueBridgeRouter` | `(routing: BridgeChildRouting, router: Router, { signal? }) => { ready: Promise, dispose(): void }` | Vue 子应用接线受控 memory 路由（底层原语）；`await …ready` 落定后再 `app.use(router)`（顺序不能反）。常规 Vue 工厂推荐返回 `{ app, router }` 自动接线；路由就绪后还需继续装配时用 `installVueBridgeRouter`，本函数留给自行管理连接的场景 |
 | `installVueBridgeRouter` | `(app, router, ctx) => Promise<{ ready, dispose }>` | Vue 子应用路由接线一次完成：校验宿主通道（缺失 → MFU-034）→ connect → await ready → `app.use(router)`；顺序合同由插件承担。`ctx` 即桥接工厂第二参数（`{ signal?, routing? }`） |
 | `createReactBridgeRouter` | `(routing, routes, { signal? }) => { element, dispose(), routerReady }` | React 子应用：返回 `RouterProvider` 元素直接作契约产物；routing 缺失统一抛 MFU-034。`routerReady: Promise<Router>` 是已接线 memory router 的就绪合同：fast 路径（模块级预热已就绪，常见）返回**同步已 resolve** 的 Promise，resolve 值与 `element.props.router` 等价；slow 路径（预热未落定的罕见竞态）在惰性宿主接线完成时 resolve，缺 react-router-dom 时 reject 清晰错误，接线前释放则以 `AbortError` 拒绝。宿主内省/断言请优先 `await routerReady`，不要假设 `element.props.router` 同步存在。`dispose()` 幂等销毁接线（signal 触发时自动调用）；已 dispose 后迟到任务不写状态 |
+| `resolveBridgeRoutePath` | `(input: string, options?: ResolveBridgeRoutePathOptions) => ResolvedBridgeRoutePath` | 通用纯函数（`/runtime`、`/vue`、`/react` 均导出）：将宿主/旧外链地址按路径段最长前缀匹配、单次剥离前缀转换为子应用内部路径，不误裁相似前缀（如 `/lowcode-v2`），原样保留中文参数、query 与 hash，支持 `allowedOrigins` 安全边界校验 |
+
+**桥接实例生命周期与异步守卫（`ctx`）**：`defineBridgeApp` / `defineApplication` 工厂的 `ctx` 除 `signal` 与 `routing` 外，还提供 `isMounted()`、`isActive()`（融合宿主 `active` prop 与 Vue `<KeepAlive>` 激活态）、`onActiveChange(listener)`（订阅激活切换，卸载自动清理）与 `capture(getKey?, options?)`（返回 `() => boolean` 守卫函数，在异步回调前拦截失活、换单或卸载后的迟到结果；`options.allowInactive: true` 可允许后台完成）。
 
 宿主传给桥接组件的通道参数：`routing: BridgeHostRouting = { basePath: '/approval', navigation }`；子应用契约第二参数声明 `{ routing: true }` 后从 `ctx.routing` 接收通道。两端接线第三参数 `{ signal?: AbortSignal }` 默认为空；推荐传 `ctx.signal` 自动 dispose，未传时由子应用显式调用 `dispose()`。自定义 `BridgeHostNavigation.navigate(target, action, { signal })` 应在异步提交前复核可选 signal，已 aborted 时禁止迟到写入。
 

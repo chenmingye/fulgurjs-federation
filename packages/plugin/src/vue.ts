@@ -44,9 +44,11 @@ import { hasBridgeMount } from './bridge-core'
 import type { BridgeHostRouting } from './bridge-router-core'
 
 export type { RemoteComponentOptions, HostPagesOptions, HostPages, ResolvedHostPage, FgRemoteVueComponent, FgVueRemoteProps } from './vue-adapter'
-export type { BridgeApp, VueBridgeAppFactory, VueBridgeAppContext, VueBridgeAppSetup } from './bridge-app-vue'
+export type { BridgeApp, BridgeLifecycle, VueBridgeAppFactory, VueBridgeAppContext, VueBridgeAppSetup } from './bridge-app-vue'
 export type { VueBridgeAppOptions, FgVueBridgeWrapper } from './bridge-host-vue'
 export type { BridgeHostNavigation } from './bridge-router-core'
+export { resolveBridgeRoutePath } from './bridge-route-path'
+export type { ResolveBridgeRoutePathOptions, ResolvedBridgeRoutePath } from './bridge-route-path'
 export type { VueBridgeRouterConnection, BridgeHostRouting }
 export type { BridgeSession }
 

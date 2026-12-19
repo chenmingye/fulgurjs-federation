@@ -79,7 +79,9 @@ export type {
   RemoteErrorBoundaryProps,
   ReactHostPagesOptions, ReactHostPages, ResolvedHostPage, FgReactRemoteProps,
 } from './react-adapter'
-export type { BridgeApp, ReactBridgeAppFactory, ReactBridgeAppContext } from './bridge-app-react'
+export type { BridgeApp, BridgeLifecycle, ReactBridgeAppFactory, ReactBridgeAppContext } from './bridge-app-react'
+export { resolveBridgeRoutePath } from './bridge-route-path'
+export type { ResolveBridgeRoutePathOptions, ResolvedBridgeRoutePath } from './bridge-route-path'
 import type { RemoteSchemaEntry } from './pages'
 export type RemoteSchema = Record<string, RemoteSchemaEntry>
 /** 无插件转换的场景（构建、Node 导入）如实返回空清单。 */

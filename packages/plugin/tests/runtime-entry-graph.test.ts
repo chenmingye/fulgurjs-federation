@@ -36,7 +36,7 @@ describe('/runtime 发布物（6.0.0：真正框架无关）', () => {
       'preloadRemote', 'parseSpec', 'getRuntime', 'shareScopeMap', 'unwrapDefault', 'version',
       'clearSessionState',
       'provideAppContext', 'getAppContext', 'requireAppContext', 'clearAppContext',
-      'definePages', 'validatePages', 'remoteSchema',
+      'definePages', 'validatePages', 'resolveBridgeRoutePath', 'remoteSchema',
     ].sort())
     expect(mod.remoteSchema).toEqual({})
   })
@@ -67,7 +67,7 @@ describe('/vue 发布物（6.0.0 统一入口）', () => {
       'preloadRemote', 'parseSpec', 'getRuntime', 'shareScopeMap', 'unwrapDefault', 'version',
       'clearSessionState',
       'provideAppContext', 'getAppContext', 'requireAppContext', 'clearAppContext',
-      'definePages', 'validatePages',
+      'definePages', 'validatePages', 'resolveBridgeRoutePath',
       'remoteComponent', 'createHostPages', 'defineBridgeApp', 'defineApplication', 'remoteSchema',
       'bindStoreToApp',
       'createVueBridgeApp', 'createVueBridgeNavigation', 'connectVueBridgeRouter',
@@ -107,7 +107,7 @@ describe('/react 发布物（6.0.0 统一入口）', () => {
       'preloadRemote', 'parseSpec', 'getRuntime', 'shareScopeMap', 'unwrapDefault', 'version',
       'clearSessionState',
       'provideAppContext', 'getAppContext', 'requireAppContext', 'clearAppContext',
-      'definePages', 'validatePages', 'remoteComponent', 'useLoadRemote',
+      'definePages', 'validatePages', 'resolveBridgeRoutePath', 'remoteComponent', 'useLoadRemote',
       'RemoteErrorBoundary', 'createReactHostPages', 'defineBridgeApp', 'defineApplication', 'remoteSchema',
       'createReactBridgeApp', 'createReactBridgeNavigation', 'createReactBridgeRouter', 'hasBridgeMount',
     ].sort())

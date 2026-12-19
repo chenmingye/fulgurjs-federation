@@ -1,5 +1,15 @@
 # 当前发布说明
 
+## 6.17.0
+
+- **桥接激活/失活与异步任务守卫（Vue KeepAlive & `active` 控制）**：`createVueBridgeApp` 与 `createReactBridgeApp` 新增可选 `active?: boolean` 属性；Vue 宿主同时融合 `<KeepAlive>` 的 `onDeactivated`/`onActivated`，失活不重挂、不强杀子应用，重新激活自动同步路由。子应用工厂上下文（`VueBridgeAppContext` / `ReactBridgeAppContext` / `VueApplicationContext` / `ReactApplicationContext`）新增生命周期方法与异步守卫：`isMounted()`、`isActive()`、`onActiveChange(listener)` 与 `capture(getKey?, options?)`（返回 `() => boolean` 守卫函数，用于拦截失活、换单或卸载后的迟到异步结果，避免旧回调误弹提示或关闭其他弹窗）。
+- **多实例上下文与回调隔离**：明确页面级共享上下文（`AppContext`：用户、租户、语言、实时凭据 getter）与实例专属数据（`appProps`：弹窗关闭/保存/审批回调、记录 ID、初始路径）的职责边界；新增跨框架（Vue↔Vue / Vue↔React / React↔Vue / React↔React）、并发加载（慢 A 快 B、反向关闭）、嵌套弹窗、KeepAlive、React StrictMode、会话切换/token 轮换及卸载封锁全矩阵回归测试。
+- **通用路径转换工具 `resolveBridgeRoutePath`**：从 `/runtime`、`/vue`、`/react` 公开导出纯函数 `resolveBridgeRoutePath(input, options?)`，支持按路径段最长前缀匹配、单次剥离前缀（不误裁 `/lowcode-v2` 等相似前缀）、完整保留中文 query 与 hash，以及 `allowedOrigins` 安全边界校验。
+- **远程入口挂起超时优化**：远程入口挂起触发 `timeout` 时，单次加载不再在同一挂起任务上重复空等 3 次（仍保留 `fallback` 备用入口切换）；超时后释放挂起的 `entryInflight` 并推进重试计数，后续显式重试通过 `fulgurjs_retry` 穿透浏览器挂起请求合并并正常恢复，同时维持 `runtime.js` gzip 体积在既有 `11328B` 门禁内。
+- **离线接入预检 `fulgurjs doctor` 增强**：新增 6 项低误报源码预检（WARN）：旧微前端全局路由/属性（`window.mainRouter`/`mainAppProps`/`__POWERED_BY_QIANKUN__` 等）、跨窗 `parent/top.postMessage`、`getContext`/`provideAppContext` 传入实例级弹窗回调、独立 HTML 非 module 初始化脚本、相对/根路径 `new Worker(...)` 以及独立入口与 `defineBridgeApp` 装配漂移。
+- **跨平台 E2E 开发脚本**：`e2e/scripts/ci-dev.sh` 改为委托 Node 进程组管理脚本 `e2e/scripts/run-dev-ci.mjs`，在 macOS 与 Linux 原生运行（不依赖 `setsid`），支持端口占用预检、退出码传递与信号/退出时全树零残留清理。
+- **五套模板同步**：同步五套公开模板及包内模板依赖与真实 registry 锁文件至已发布的 `6.16.26`，并以 `6.17.0` 候选包及同版本正式包分别完成验证。
+
 ## 6.16.26
 
 - 开发启动发现类型缓存后立即派发后台读取，保留恢复前的文件监听和输入校验。开启 `FG_DTS_TIMINGS=1` 可分别查看快照读取、监听安装和校验阶段的累计耗时。

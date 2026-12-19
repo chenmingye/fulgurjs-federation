@@ -17,15 +17,14 @@
  * 本文件零 Vue：/react 导入图隔离由 tests/runtime-entry-graph.test.ts 守护。
  */
 import { Component, createElement, useEffect, type ReactElement, type ReactNode } from 'react'
-import { markBridgeMount } from './bridge-core'
-import type { BridgeApp } from './bridge-core'
-import type { BridgeChildRoute } from './bridge-router-core'
+import { createBridgeLifecycle, markBridgeMount, type BridgeApp, type BridgeLifecycle } from './bridge-core'
+import type { BridgeChildRoute, BridgeLifecycleSource } from './bridge-router-core'
 import { createApplication, type Application } from './application-core'
 
-export type { BridgeApp } from './bridge-core'
+export type { BridgeApp, BridgeLifecycle } from './bridge-core'
 
 /** 工厂第二参数：挂载生命周期与路由通道（URL 同步；不混入业务 props） */
-export interface ReactBridgeAppContext {
+export interface ReactBridgeAppContext extends Partial<BridgeLifecycle> {
   /** 会话代次信号（登出/换代即 aborted；异步写回前必须检查） */
   signal?: AbortSignal
   /** 路由通道（宿主启用 URL 同步时存在）；配 createReactBridgeRouter 使用 */
@@ -122,9 +121,11 @@ export function defineBridgeApp<P extends object = Record<string, unknown>>(
   return createReactAppContract(factory, options, 'bridge')
 }
 
-export interface ReactApplicationContext extends ReactBridgeAppContext {
+export interface ReactApplicationContext extends BridgeLifecycle {
   mode: 'standalone' | 'bridge'
   signal: AbortSignal
+  /** 路由通道（宿主启用 URL 同步时存在）；配 createReactBridgeRouter 使用 */
+  routing?: BridgeChildRoute
 }
 
 export interface ReactApplicationSetup {
@@ -141,7 +142,15 @@ export function defineApplication<P extends object = Record<string, unknown>>(
   factory: ReactApplicationFactory<P>, options: DefineReactBridgeAppOptions = {},
 ): Application<P> {
   const contract = (mode: ReactApplicationContext['mode']) => createReactAppContract<P>((props, ctx) => {
-    const context: ReactApplicationContext = { ...ctx, mode, signal: ctx!.signal! }
+    const context: ReactApplicationContext = {
+      ...ctx,
+      mode,
+      signal: ctx!.signal!,
+      isMounted: ctx!.isMounted!,
+      isActive: ctx!.isActive!,
+      onActiveChange: ctx!.onActiveChange!,
+      capture: ctx!.capture!,
+    }
     if (mode === 'bridge') markBridgeMount(context)
     const result = factory(props, context)
     if (!result || typeof result !== 'object') throw new Error('defineApplication 工厂必须返回 ReactElement 或 { element, dispose? }。')
@@ -161,14 +170,18 @@ function createReactAppContract<P extends object>(
   const owner = Symbol('react-application')
   return {
     ...(mode === 'bridge' && options.routing ? ({ routing: { protocol: 1 } } as const) : {}),
-    mount(el: HTMLElement, props?: Record<string, unknown>, mountOptions?: { signal?: AbortSignal; routing?: BridgeChildRoute }): Promise<void> {
+    mount(el: HTMLElement, props?: Record<string, unknown>, mountOptions?: { signal?: AbortSignal; routing?: BridgeChildRoute; lifecycle?: BridgeLifecycleSource }): Promise<void> {
       if (entriesByEl.has(el)) {
         throw new Error('同一容器 el 已挂载本桥接应用（容器已被占用）。同一容器未卸载前重复 mount 是契约违例——先 unmount 再 mount。')
       }
       // 浅拷贝顶层字段（挂载时快照；嵌套对象/函数保留原引用，任务书 §4.2）
       const snapshot = { ...(props ?? {}) }
       const controller = new AbortController()
-      const ctx: ReactBridgeAppContext = { signal: controller.signal, routing: mountOptions?.routing }
+      const ctx: ReactBridgeAppContext = {
+        signal: controller.signal,
+        routing: mountOptions?.routing,
+        ...createBridgeLifecycle(controller.signal, mountOptions?.lifecycle),
+      }
       if (mode === 'bridge') markBridgeMount(ctx)
       const entry: RootEntry = {
         owner, status: 'pending', controller,

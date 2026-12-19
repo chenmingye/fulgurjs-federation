@@ -152,9 +152,24 @@ export default function BridgePage() {
 | spec | 完整 `<remote>/<expose>`，与 `remoteComponent` 同一解析规则；无 remotePrefixes/schema/deriveSpec | 同左 |
 | 默认错误占位 | 中文诊断（错误码+根因+修法）+「重试加载 / 刷新页面重试」 | 同左 |
 
-## `appProps` 快照语义（重要）
+## `appProps` 快照语义与多实例回调隔离（重要）
+
+**职责划分**：
+- **`AppContext`（`getContext` / `provideAppContext`）只放页面级共享能力**：当前登录用户、租户、语言、实时凭据 getter（`getToken`）、宿主全局字典或共享 store。同页多个实例共享同一份页面级上下文，切勿在 `getContext` 中写入单个弹窗的关闭/保存/审批回调，否则多个弹窗并发打开或反向关闭时会互相覆盖。
+- **`appProps` 放实例专属数据与回调**：单个弹窗或页签的 `recordId`、初始路径、`onClose`、`onSuccess`、`onSubmit` 等实例专属回调一律通过 `:app-props` / `appProps` 传入。每个挂载容器按实例独立快照，并发挂载、慢 A 快 B、嵌套弹窗、反向关闭均 100% 隔离。
 
 **挂载时顶层字段浅拷贝传入**；嵌套对象/响应式 store/函数保留原引用。之后的顶层替换**不追踪、不重渲染子应用**——需要重置用 `:key`/key 显式重建。
+
+## 激活、失活与异步任务守卫（KeepAlive / `active`）
+
+Vue `<KeepAlive>` 缓存失活或宿主控制隐藏时，远程子应用仍保持挂载状态（保留表单输入与路由位置），但异步请求可能在页面切走、换单或卸载后才返回。
+
+- **宿主侧**：`createVueBridgeApp` 与 `createReactBridgeApp` 均支持可选 `active?: boolean`（默认 `true`）；Vue 宿主还会自动合并 `<KeepAlive>` 的 `onDeactivated` / `onActivated`。切换为失活时不会卸载或重挂子应用，重新激活时自动同步路由。
+- **子应用侧**：`defineBridgeApp` / `defineApplication` 工厂的第二个参数 `ctx` 提供生命周期查询与异步守卫：
+  - `ctx.isMounted()`：返回当前实例是否仍处于挂载态；
+  - `ctx.isActive()`：返回当前实例是否处于激活态；
+  - `ctx.onActiveChange((active) => ...)`：监听激活/失活切换，返回取消函数（实例卸载时自动清理一次）；
+  - `ctx.capture(getKey?, options?)`：捕获当前挂载代次与可选业务键 getter（如 `() => recordId`），返回一个 `() => boolean` 守卫函数；异步返回后调用该守卫，若期间发生失活（默认拦截，传 `{ allowInactive: true }` 可放行后台任务）、换单或卸载则返回 `false`，防止旧响应弹出提示或误关新弹窗。
 
 宿主闭包不会自动传给子应用。实时数据三条通道按需选择：
 

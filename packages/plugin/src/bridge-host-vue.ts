@@ -21,9 +21,11 @@ import {
   assertBridgeOptions,
   assertControlledSessionKey,
   acquireBridgeSession,
+  createBridgeActivation,
   releaseBridgeSession,
   resolveBridgeContext,
   withBridgeTimeout,
+  type BridgeActivationController,
   type BridgeApp,
 } from './bridge-core'
 import { diagnosticMessage } from './runtime/errors'
@@ -115,7 +117,7 @@ const BridgeErrorPlaceholder = /*#__PURE__*/ defineComponent({
  */
 /** 包装组件返回形态：appProps 类型显式 P 优先，默认从注册表推导（第三类型参数 unknown） */
 export type FgVueBridgeWrapperResolved<P0, S extends string> = DefineComponent<
-  { appProps?: (P0 extends FgTypeAuto ? FgBridgeAppProps<S> : P0); sessionKey?: string | null; routing?: BridgeHostRouting },
+  { appProps?: (P0 extends FgTypeAuto ? FgBridgeAppProps<S> : P0); sessionKey?: string | null; routing?: BridgeHostRouting; active?: boolean },
   {},
   unknown
 >
@@ -150,6 +152,8 @@ export function createVueBridgeAppWithLoader(loadRemote: LoadRemoteFn, automatic
         sessionKey: { type: null as unknown as PropType<string | null>, required: false, default: undefined },
         // URL 同步控制通道（独立于 appProps/Context；省略 = 原 memory 模式）
         routing: { type: Object as PropType<BridgeHostRouting>, required: false, default: undefined },
+        // 激活态控制（与 KeepAlive 失活自动合并：任一为非激活即通知子应用进入失活态）
+        active: { type: Boolean, required: false, default: true },
       },
       setup(props) {
         const managedSession = options.session
@@ -171,6 +175,15 @@ export function createVueBridgeAppWithLoader(loadRemote: LoadRemoteFn, automatic
         let channel: RoutingChannel | undefined
         /** 当前代次的作废信号（异步写回前检查 aborted） */
         let genAbort: AbortController | undefined
+        /** 当前代次的激活态控制器（KeepAlive 失活或 active=false 时通知子应用） */
+        let activation: BridgeActivationController | undefined
+        let keepAliveDeactivated = false
+        const effectiveActive = (): boolean => props.active !== false && !keepAliveDeactivated
+        const syncActive = (): void => {
+          const on = effectiveActive()
+          activation?.setActive(on)
+          channel?.setActive(on)
+        }
 
         const releaseAcquired = (): void => {
           if (acquiredSession !== undefined) {
@@ -188,6 +201,8 @@ export function createVueBridgeAppWithLoader(loadRemote: LoadRemoteFn, automatic
           releaseAcquired()
           genAbort?.abort()
           genAbort = undefined
+          activation?.dispose()
+          activation = undefined
           channel?.dispose()
           channel = undefined
           if (contract && el) {
@@ -252,14 +267,20 @@ export function createVueBridgeAppWithLoader(loadRemote: LoadRemoteFn, automatic
             //    toRaw 先还原 Vue props 的 reactive 包装，保证嵌套对象/函数为原引用）
             const appPropsSource = props.appProps ? (toRaw(props.appProps) as P) : undefined
             genAbort = new AbortController()
-            let mountOptions: { signal: AbortSignal; routing?: RoutingChannel } = { signal: genAbort.signal }
+            const isActive = effectiveActive()
+            activation = createBridgeActivation(isActive)
+            let mountOptions: { signal: AbortSignal; routing?: RoutingChannel; lifecycle: BridgeActivationController } = {
+              signal: genAbort.signal,
+              lifecycle: activation,
+            }
             if (props.routing) {
               // URL 同步（§4.1）：协议校验 → 建通道（前缀登记冲突 MFU-030，通道构造内读最新宿主位置）→
               // 通道随第三参数交给子应用
               assertBridgeRoutingProtocolSpec(spec, contract)
               if (myGeneration !== generation) return
               channel = new RoutingChannel(`bridge-vue:${spec}:${myGeneration}`, props.routing.basePath, props.routing.navigation, spec)
-              mountOptions = { signal: genAbort.signal, routing: channel }
+              if (!isActive) channel.setActive(false)
+              mountOptions = { signal: genAbort.signal, routing: channel, lifecycle: activation }
             }
             // mount 边界单点包装（5.5.0）：子应用契约原样抛出的原始错误 → MFU-016（真实
             // spec + phase + cause）；其余校验/加载错误已是 FgError 诊断，保持原语义
@@ -310,9 +331,10 @@ export function createVueBridgeAppWithLoader(loadRemote: LoadRemoteFn, automatic
         watch(() => bridgeRoutingKey(props.routing), (after, before) => {
           if (after !== before) start()
         })
-        // KeepAlive：缓存离页暂停通道写入（不抢占 URL、不销毁共享端口），激活重同步
-        onDeactivated(() => { channel?.setActive(false) })
-        onActivated(() => { channel?.setActive(true) })
+        watch(() => props.active, () => { syncActive() })
+        // KeepAlive：缓存离页暂停通道写入并通知子应用失活，激活重同步
+        onDeactivated(() => { keepAliveDeactivated = true; syncActive() })
+        onActivated(() => { keepAliveDeactivated = false; syncActive() })
         onBeforeUnmount(() => {
           // 组件卸载：先通知契约清理，再释放容器（§4.5）；清理失败仅记录，不阻断 Vue 卸载
           invalidate()
