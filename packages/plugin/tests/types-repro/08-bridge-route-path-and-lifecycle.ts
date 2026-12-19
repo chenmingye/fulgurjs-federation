@@ -60,18 +60,43 @@ const app = defineApplication((_props, ctx) => {
   const active: boolean = lc.isActive()
   const off: () => void = lc.onActiveChange((next: boolean) => { void next })
   const guard: () => boolean = lc.capture(() => 'rec-1', { allowInactive: true })
-  const scope: BridgeTaskScope = lc.createScope('rec-1')
-  const key: unknown = scope.getKey()
+  const scope: BridgeTaskScope<string> = lc.createScope('rec-1')
+  const key: string = scope.getKey()
   scope.setKey('rec-2')
+  // @ts-expect-error 字符串作用域不接受数字键
+  scope.setKey(123)
   scope.invalidate()
   const scopeGuard: () => boolean = scope.capture({ allowInactive: true })
   scope.dispose()
+
+  // 显式联合类型（含 null / undefined）、对象引用与无参默认 unknown
+  const nullableScope = lc.createScope<string | null>(null)
+  nullableScope.setKey('rec-3')
+  nullableScope.setKey(null)
+  // @ts-expect-error string | null 作用域不接受数字键
+  nullableScope.setKey(42)
+
+  const optionalScope = lc.createScope<string | undefined>(undefined)
+  optionalScope.setKey('rec-4')
+  optionalScope.setKey(undefined)
+
+  const objScope = lc.createScope({ id: 1 })
+  objScope.setKey({ id: 2 })
+  // @ts-expect-error 对象作用域不接受字符串键
+  objScope.setKey('bad')
+
+  const defaultScope: BridgeTaskScope = lc.createScope()
+  const defaultKey: unknown = defaultScope.getKey()
+  defaultScope.setKey('any')
+  defaultScope.setKey(123)
+
   void mounted
   void active
   void off
   void guard
   void key
   void scopeGuard
+  void defaultKey
   // @ts-expect-error capture 选项只接受 allowInactive
   lc.capture(() => 'rec-1', { keepAlive: true })
   // @ts-expect-error scope.capture 选项只接受 allowInactive

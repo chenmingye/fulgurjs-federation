@@ -42,11 +42,21 @@ export interface DefineReactBridgeAppOptions {
   routing?: boolean
 }
 
+const REACT_HOST_UNMOUNT_KEY = Symbol.for('@fulgurjs/federation/react-host-unmount')
+
+interface ReactHostUnmountHint {
+  onUnmountError?: (error: unknown) => void
+}
+
 interface RootEntry {
   owner: symbol
   /** pending：react-dom/client 动态取得前（尚未创建 root；可被 unmount 直接作废） */
   status: 'pending' | 'live' | 'abort'
+  /** 每轮挂载独占的子 DOM 节点：卸载时同步从外层容器剥离，彻底避免延迟卸载误删新实例或触发 createRoot 冲突 */
+  slot?: HTMLDivElement
   root?: { render(node: ReactNode): void; unmount(): void }
+  /** 由 React 宿主挂载时存在：说明 unmount 将在宿主 commit/cleanup 阶段同步调用，需将 root.unmount 延后到微任务以避免 React 重入卸载警告 */
+  reactHostHint?: ReactHostUnmountHint
   controller: AbortController
   removeAbortListener(): void
   cancelCommit?: () => void
@@ -184,8 +194,9 @@ function createReactAppContract<P extends object>(
         ...createBridgeLifecycle(controller.signal, mountOptions?.lifecycle),
       }
       if (mode === 'bridge') markBridgeMount(ctx)
+      const reactHostHint = (mountOptions as Record<symbol, unknown> | undefined)?.[REACT_HOST_UNMOUNT_KEY] as ReactHostUnmountHint | undefined
       const entry: RootEntry = {
-        owner, status: 'pending', controller,
+        owner, status: 'pending', controller, reactHostHint,
         removeAbortListener: () => mountOptions?.signal?.removeEventListener('abort', abort),
       }
       const abort = () => {
@@ -237,7 +248,12 @@ function createReactAppContract<P extends object>(
         if (typeof createRoot !== 'function') throw new Error(
           'react-dom/client 未导出 createRoot。请核对 React 与 renderer 版本及共享子路径配置。',
         )
-        const root = createRoot(el)
+        const slot = document.createElement('div')
+        slot.style.width = '100%'
+        slot.style.height = '100%'
+        el.appendChild(slot)
+        entry.slot = slot
+        const root = createRoot(slot)
         entry.root = root
         entry.status = 'live'
 
@@ -274,12 +290,18 @@ function createReactAppContract<P extends object>(
       return promise.then(
         undefined,
         (e: unknown) => {
-          // 首次提交前失败：清理已创建的 root，不留半挂状态；登记解除后原始错误继续向外抛
+          // 首次提交前失败：先同步剥离独占 slot 再清理已创建的 root，不留半挂状态；登记解除后原始错误继续向外抛
+          entry.slot?.remove()
+          entry.slot = undefined
           if (entry.root && entry.status === 'live') {
-            try {
-              entry.root.unmount()
-            } catch {
-              /* 清理失败以原始错误为准 */
+            const failedRoot = entry.root
+            entry.root = undefined
+            if (entry.reactHostHint) {
+              queueMicrotask(() => {
+                try { failedRoot.unmount() } catch { /* 清理失败以原始错误为准 */ }
+              })
+            } else {
+              try { failedRoot.unmount() } catch { /* 清理失败以原始错误为准 */ }
             }
           }
           if (entriesByEl.get(el) === entry) entriesByEl.delete(el)
@@ -300,6 +322,9 @@ function createReactAppContract<P extends object>(
       entry.removeAbortListener()
       entry.controller.abort()
       entry.cancelCommit?.()
+      // 同步从外层容器剥离本轮独占 slot：无论后续是否延后 root.unmount，外层容器立即清空且与旧 root 物理隔离
+      entry.slot?.remove()
+      entry.slot = undefined
       // react-dom/client 尚未取得：直接作废，本轮代次不再创建 root
       if (entry.status === 'pending' || !entry.root) {
         entry.status = 'abort'
@@ -307,9 +332,20 @@ function createReactAppContract<P extends object>(
         return
       }
       entry.status = 'abort'
+      const root = entry.root
+      entry.root = undefined
       let failure: unknown
       let failed = false
-      try { entry.root.unmount() } catch (error) { failed = true; failure = error }
+      if (entry.reactHostHint) {
+        // React 宿主 cleanup 处于外层 root commit/unmount 阶段：将已物理剥离的旧子 root 卸载延后到当前提交后的微任务，
+        // 避免 React 重入卸载警告，同时通过 onUnmountError 保留错误上报契约
+        const onUnmountError = entry.reactHostHint.onUnmountError
+        queueMicrotask(() => {
+          try { root.unmount() } catch (error) { onUnmountError?.(error) }
+        })
+      } else {
+        try { root.unmount() } catch (error) { failed = true; failure = error }
+      }
       try { disposeResources(entry) } catch (error) { if (!failed) { failed = true; failure = error } }
       if (failed) throw failure instanceof Error ? failure : new Error(String(failure))
     },

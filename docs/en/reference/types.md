@@ -386,7 +386,7 @@ Import from `@fulgurjs/federation/vue`, `@fulgurjs/federation/react`. Inherited 
 | `isActive` | no | `() => boolean` | Whether this instance is currently active (combining host `active` prop and Vue `<KeepAlive>`). |
 | `onActiveChange` | no | `(listener: (active: boolean) => void) => () => void` | Subscribe to active/inactive transitions and return an unsubscribe callback (auto-cleaned on unmount). |
 | `capture` | no | `(getKey?: () => unknown, options?: { allowInactive?: boolean }) => () => boolean` | Capture mount generation and an optional business key; permanently returns `false` after deactivation (default foreground), observed key change, unmount, or creation while inactive. Plain getters check at call time only; use `createScope()` for unobserved `A → B → A`. |
-| `createScope` | no | `(initialKey?: unknown) => BridgeTaskScope` | Create an instance-bound `BridgeTaskScope` (`getKey`, `setKey`, `invalidate`, `capture`, `dispose`) that deterministically blocks `A → B → A` and same-record reopens with zero extra listeners. |
+| `createScope` | no | `<K = unknown>(initialKey?: K) => BridgeTaskScope<K>` | Create an instance-bound generic `BridgeTaskScope<K>` (infers `K` from `initialKey`, defaults to `unknown` when omitted) with `getKey`, `setKey`, `invalidate`, `capture`, and `dispose` to deterministically block `A → B → A` and same-record reopens with zero extra listeners. |
 
 ## ResolveBridgeRoutePathOptions / ResolvedBridgeRoutePath
 

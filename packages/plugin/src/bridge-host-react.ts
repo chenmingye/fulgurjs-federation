@@ -44,6 +44,8 @@ import type { FgTypeAuto } from '@fulgurjs/federation/internal/registry.js'
 
 type LoadRemoteFn = (spec: string, opts?: { retries?: number }) => Promise<any>
 
+const REACT_HOST_UNMOUNT_KEY = Symbol.for('@fulgurjs/federation/react-host-unmount')
+
 
 /** 渲染函数形态的错误占位：(error, retry) => ReactNode */
 export type BridgeErrorFallback = (error: unknown, retry: () => void) => ReactNode
@@ -199,9 +201,24 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
             abortRef.current = new AbortController()
             const isActive = latest.current.active !== false
             activationRef.current = createBridgeActivation(isActive)
-            let mountOptions: { signal: AbortSignal; routing?: RoutingChannel; lifecycle: BridgeActivationController } = {
+            const reportUnmountError = (e: unknown): void => {
+              // MFU-016（phase: unmount，单点包装，5.5.0）：已是插件诊断的错误原样保留，
+              // 不再出现 spec 占位 'bridge' 或 cause 双重包装
+              const err = bridgeHostError('unmount', spec, e)
+              console.error('[fulgurjs] 桥接应用卸载失败：', diagnosticMessage(err))
+              blockedRef.current = true
+              setError(err)
+              setStatus('error')
+            }
+            let mountOptions: {
+              signal: AbortSignal
+              routing?: RoutingChannel
+              lifecycle: BridgeActivationController
+              [REACT_HOST_UNMOUNT_KEY]: { onUnmountError: (error: unknown) => void }
+            } = {
               signal: abortRef.current.signal,
               lifecycle: activationRef.current,
+              [REACT_HOST_UNMOUNT_KEY]: { onUnmountError: reportUnmountError },
             }
             const routing = latest.current.routing
             if (routing) {
@@ -211,7 +228,12 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
               if (generationRef.current !== myGen) return
               channelRef.current = new RoutingChannel(`bridge-react:${spec}:${myGen}`, routing.basePath, routing.navigation, spec)
               if (!isActive) channelRef.current.setActive(false)
-              mountOptions = { signal: abortRef.current.signal, routing: channelRef.current, lifecycle: activationRef.current }
+              mountOptions = {
+                signal: abortRef.current.signal,
+                routing: channelRef.current,
+                lifecycle: activationRef.current,
+                [REACT_HOST_UNMOUNT_KEY]: { onUnmountError: reportUnmountError },
+              }
             }
             // mount 边界单点包装（5.5.0）：子应用契约原样抛出的原始错误 → MFU-016（真实
             // spec + phase + cause）；其余校验/加载错误已是 FgError 诊断，保持原语义
@@ -242,8 +264,6 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
             try {
               c.unmount(el)
             } catch (e) {
-              // MFU-016（phase: unmount，单点包装，5.5.0）：已是插件诊断的错误原样保留，
-              // 不再出现 spec 占位 'bridge' 或 cause 双重包装
               const err = bridgeHostError('unmount', spec, e)
               console.error('[fulgurjs] 桥接应用卸载失败：', diagnosticMessage(err))
               blockedRef.current = true

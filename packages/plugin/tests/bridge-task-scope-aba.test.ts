@@ -147,9 +147,9 @@ describe('P0-R3 GREEN：BridgeTaskScope / createScope 彻底防 A -> B -> A 与�
     expect(g2()).toBe(true)
 
     // NaN 重复赋值
-    scope.setKey(Number.NaN)
-    const gNan = scope.capture()
-    scope.setKey(Number.NaN)
+    const numScope = lifecycle.createScope<number>(Number.NaN)
+    const gNan = numScope.capture()
+    numScope.setKey(Number.NaN)
     expect(gNan()).toBe(true)
   })
 
@@ -219,7 +219,7 @@ describe('P0-R3 GREEN：BridgeTaskScope / createScope 彻底防 A -> B -> A 与�
   })
 
   it('9. Vue KeepAlive + 响应式 watch(flush: sync) + 同账号重登/换账号切回原账号', async () => {
-    const scopes: BridgeTaskScope[] = []
+    const scopes: BridgeTaskScope<string>[] = []
     const recordRef = ref('A')
 
     const contract = defineVueBridgeApp((_props, ctx) => {
@@ -292,7 +292,7 @@ describe('P0-R3 GREEN：BridgeTaskScope / createScope 彻底防 A -> B -> A 与�
   })
 
   it('10. React active + StrictMode 与嵌套多实例隔离', async () => {
-    const scopesByContainer: BridgeTaskScope[] = []
+    const scopesByContainer: BridgeTaskScope<string>[] = []
     const contract = defineReactBridgeApp<{ name: string }>((props, ctx) => {
       const scope = ctx!.createScope!(`${props.name}-A`)
       scopesByContainer.push(scope)
@@ -335,5 +335,45 @@ describe('P0-R3 GREEN：BridgeTaskScope / createScope 彻底防 A -> B -> A 与�
     root.unmount()
     await new Promise((r) => setTimeout(r, 30))
     expect(g2()).toBe(false)
+  })
+
+  it('11. React 宿主卸载与换会话无同步卸载警告，子应用 effect cleanup 真实执行且不误删新实例 DOM', async () => {
+    const cleanups: string[] = []
+    const origError = console.error
+    const errorLogs: string[] = []
+    vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      errorLogs.push(args.map(String).join(' '))
+      origError.apply(console, args)
+    })
+
+    const ChildView = ({ tag }: { tag: string }) => {
+      React.useEffect(() => {
+        return () => { cleanups.push(tag) }
+      }, [tag])
+      return React.createElement('span', { 'data-child-tag': tag }, tag)
+    }
+    const contract = defineReactBridgeApp<{ tag: string }>((props) => React.createElement(ChildView, { tag: props.tag }))
+    provideAppContext({ sessionKey: 'sess-unmount-1', user: { id: 'u1' } })
+    const HostBridge = createReactBridgeAppWithLoader(async () => ({ default: contract }))<{ tag: string }>('unmount-safe/bridge')
+
+    const hostEl = document.createElement('div')
+    document.body.appendChild(hostEl)
+    const root = createRoot(hostEl)
+
+    root.render(React.createElement(StrictMode, null, React.createElement(HostBridge, { sessionKey: 'sess-unmount-1', appProps: { tag: 'v1' } })))
+    await new Promise((r) => setTimeout(r, 80))
+    expect(hostEl.querySelector('[data-child-tag="v1"]')).not.toBeNull()
+
+    provideAppContext({ sessionKey: 'sess-unmount-2', user: { id: 'u2' } })
+    root.render(React.createElement(StrictMode, null, React.createElement(HostBridge, { sessionKey: 'sess-unmount-2', appProps: { tag: 'v2' } })))
+    await new Promise((r) => setTimeout(r, 80))
+    expect(hostEl.querySelector('[data-child-tag="v2"]')).not.toBeNull()
+    expect(hostEl.querySelector('[data-child-tag="v1"]')).toBeNull()
+    expect(cleanups).toContain('v1')
+
+    root.unmount()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(cleanups).toContain('v2')
+    expect(errorLogs.some((m) => m.includes('Attempted to synchronously unmount'))).toBe(false)
   })
 })

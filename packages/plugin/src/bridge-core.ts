@@ -17,11 +17,11 @@ import {
 import type { BridgeLifecycleSource, BridgeMountOptions, BridgeRoutingProtocol } from './bridge-router-core'
 
 /** 业务记录/任务作用域：以单调递增代次彻底防止 A -> B -> A（即使中间从未调用守卫）及同记录重开误复用 */
-export interface BridgeTaskScope {
+export interface BridgeTaskScope<K = unknown> {
   /** 读取当前作用域记录键 */
-  getKey(): unknown
+  getKey(): K
   /** 更新当前业务记录键：与当前键不同（!Object.is）时同步推进代次并使旧守卫永久失效；相同值重复赋值不触发失效 */
-  setKey(nextKey: unknown): void
+  setKey(nextKey: K): void
   /** 主动推进代次，使本作用域此前所有守卫永久失效（适用于同记录重新打开为新业务实例或手动取消在途结果） */
   invalidate(): void
   /** 捕获当前作用域与实例生命周期快照，返回永久失效语义的守卫函数（零新增监听器） */
@@ -48,7 +48,8 @@ export interface BridgeLifecycle {
    */
   capture(getKey?: () => unknown, options?: { allowInactive?: boolean }): () => boolean
   /** 创建受当前实例生命周期托管的业务任务作用域（支持显式 setKey / invalidate 防止 A -> B -> A 与同记录重开） */
-  createScope(initialKey?: unknown): BridgeTaskScope
+  createScope<K = unknown>(): BridgeTaskScope<K | undefined>
+  createScope<K>(initialKey: K): BridgeTaskScope<K>
 }
 
 export interface BridgeActivationController extends BridgeLifecycleSource {
@@ -132,13 +133,15 @@ export function createBridgeLifecycle(signal: AbortSignal, source?: BridgeLifecy
       return true
     }
   }
-  const createScope = (initialKey?: unknown): BridgeTaskScope => {
+  function createScope<K = unknown>(): BridgeTaskScope<K | undefined>
+  function createScope<K>(initialKey: K): BridgeTaskScope<K>
+  function createScope<K>(initialKey?: K): BridgeTaskScope<K | undefined> {
     let currentKey = initialKey
     let scopeEpoch = 0
     let disposed = false
     return {
       getKey: () => currentKey,
-      setKey(nextKey: unknown) {
+      setKey(nextKey: K | undefined) {
         if (disposed || signal.aborted) return
         if (Object.is(currentKey, nextKey)) return
         currentKey = nextKey
