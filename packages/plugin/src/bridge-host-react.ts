@@ -153,6 +153,7 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
       useEffect(() => {
         if (blockedRef.current) return
         const myGen = ++generationRef.current
+        let cleanupGen: number | undefined
         const el = containerRef.current
         const release = (): void => {
           if (acquiredRef.current !== undefined) {
@@ -206,6 +207,9 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
               // 不再出现 spec 占位 'bridge' 或 cause 双重包装
               const err = bridgeHostError('unmount', spec, e)
               console.error('[fulgurjs] 桥接应用卸载失败：', diagnosticMessage(err))
+              // 若已有新代次接管当前容器（如快速切 sessionKey 或 StrictMode 重挂），旧隔离 slot 的迟到卸载异常
+              // 仅记录诊断日志，不得污染新实例状态或误封锁健康容器
+              if (cleanupGen !== undefined && generationRef.current !== cleanupGen) return
               blockedRef.current = true
               setError(err)
               setStatus('error')
@@ -255,7 +259,7 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
         return () => {
           // cleanup = 作废代次 + 释放会话登记 + 销毁路由通道 + 同步卸载契约实例
           // （StrictMode 双 effect、换会话、组件卸载共用同一条路径，§4.5）
-          generationRef.current++
+          cleanupGen = ++generationRef.current
           release()
           disposeChannel()
           const c = contractRef.current

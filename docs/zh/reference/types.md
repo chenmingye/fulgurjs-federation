@@ -385,7 +385,7 @@ Vue 页面解析和组件创建对象.
 | `isActive` | no | `() => boolean` | 当前实例是否处于激活态（同时结合宿主 `active` prop 与 Vue `<KeepAlive>`）。 |
 | `onActiveChange` | no | `(listener: (active: boolean) => void) => () => void` | 订阅激活/失活切换，返回取消函数；实例卸载时自动清理。 |
 | `capture` | no | `(getKey?: () => unknown, options?: { allowInactive?: boolean }) => () => boolean` | 捕获当前挂载代次与可选业务键；失活（默认前台任务）、观测到换单、卸载或失活态创建后永久返回 `false`。普通 getter 仅在调用时检查，防未观测到的 `A → B → A` 请使用 `createScope()`。 |
-| `createScope` | no | `<K = unknown>(initialKey?: K) => BridgeTaskScope<K>` | 创建受实例生命周期托管的泛型业务任务作用域（传入初始值时自动推导 `K`，无参默认 `unknown`），通过 `setKey()` / `invalidate()` / `capture()` / `dispose()` 彻底防止 `A → B → A` 与同记录重开误复用（零额外监听器）。 |
+| `createScope` | no | `createScope<K = unknown>(): BridgeTaskScope<K \| undefined>`；`createScope<K>(initialKey: K): BridgeTaskScope<K>` | 创建受实例生命周期托管的泛型业务任务作用域（无初始值时返回 `BridgeTaskScope<K \| undefined>`，无参默认 `unknown`；传入 `initialKey` 时推导 `BridgeTaskScope<K>`），通过 `setKey()` / `invalidate()` / `capture()` / `dispose()` 彻底防止 `A → B → A` 与同记录重开误复用（零额外监听器）。 |
 
 ## ResolveBridgeRoutePathOptions / ResolvedBridgeRoutePath
 

@@ -249,8 +249,8 @@ function createReactAppContract<P extends object>(
           'react-dom/client 未导出 createRoot。请核对 React 与 renderer 版本及共享子路径配置。',
         )
         const slot = document.createElement('div')
-        slot.style.width = '100%'
-        slot.style.height = '100%'
+        slot.style.display = 'contents'
+        slot.setAttribute('data-fulgurjs-react-slot', '')
         el.appendChild(slot)
         entry.slot = slot
         const root = createRoot(slot)
@@ -338,15 +338,19 @@ function createReactAppContract<P extends object>(
       let failed = false
       if (entry.reactHostHint) {
         // React 宿主 cleanup 处于外层 root commit/unmount 阶段：将已物理剥离的旧子 root 卸载延后到当前提交后的微任务，
-        // 避免 React 重入卸载警告，同时通过 onUnmountError 保留错误上报契约
+        // 避免 React 重入卸载警告；disposeResources 严格在 root.unmount()（含 useEffect cleanup）完成后执行
         const onUnmountError = entry.reactHostHint.onUnmountError
         queueMicrotask(() => {
-          try { root.unmount() } catch (error) { onUnmountError?.(error) }
+          let asyncErr: unknown
+          let hasAsyncErr = false
+          try { root.unmount() } catch (error) { hasAsyncErr = true; asyncErr = error }
+          try { disposeResources(entry) } catch (error) { if (!hasAsyncErr) { hasAsyncErr = true; asyncErr = error } }
+          if (hasAsyncErr) onUnmountError?.(asyncErr)
         })
       } else {
         try { root.unmount() } catch (error) { failed = true; failure = error }
+        try { disposeResources(entry) } catch (error) { if (!failed) { failed = true; failure = error } }
       }
-      try { disposeResources(entry) } catch (error) { if (!failed) { failed = true; failure = error } }
       if (failed) throw failure instanceof Error ? failure : new Error(String(failure))
     },
   }

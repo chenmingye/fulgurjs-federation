@@ -5,7 +5,6 @@
  * 6.6.0：setup pageProviders 契约（数组校验+消费方交付）实测 10597B，阈值上调至 10752B（CHANGELOG 已说明）。
  * 6.13.0：P02 MFU-001 重包装保留 cause + P03 expose/setup 通知与全页去重实测 10845B，阈值上调至 10912B。
  * 6.16.25：远程 CSS 超时/失败节点清理与 fulgurjs_retry 重试穿透 + 同名远程重注册代次隔离（基线 6.16.24 已达 10912B 满额），实测 11278B，阈值上调至 11328B。
- * 6.17.0：远程入口超时不重复空等 + 私有 Symbol 隔离 + 超时释放 entryInflight，实测 11319B～11369B（随 Node zlib 实现差异），阈值上调至 11424B。
  * 超限 exit 1 —— runtime 体积是本插件核心卖点之一，防止无意膨胀。
  */
 import zlib from 'node:zlib'
@@ -13,7 +12,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const LIMIT = 11424 // 6.17.0：远程入口超时不重复等待 + 私有 Symbol 隔离 + 超时释放 entryInflight（经典 zlib 11319B / CI 新版 zlib 11369B），保留硬门禁余量
+const LIMIT = 11328 // 6.16.25/6.17.1：严守 11328B 硬门禁不放宽
 const dist = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'dist')
 const file = path.join(dist, 'runtime.js')
 // React 适配器预算（5.1.0）：任务书建议 3072B，实测 3538B——差值全部来自两条中文三段式

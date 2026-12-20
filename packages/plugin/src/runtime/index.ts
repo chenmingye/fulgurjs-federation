@@ -950,20 +950,18 @@ function createRuntime() {
     const attemptUrl = fails > 0 ? `${url}${url.includes('?') ? '&' : '?'}fulgurjs_retry=${fails}` : url
     const cached = remote.entryInflight.get(url)
     const inflight = cached ?? import(/* @vite-ignore */ attemptUrl)
-    if (!cached) {
-      remote.entryInflight.set(url, inflight)
-      inflight.catch(() => {
-        if (remote.entryInflight.get(url) === inflight) {
-          remote.entryInflight.delete(url)
-          remote.entryFailCounts.set(url, fails + 1)
-        }
-      })
-    }
-    return withTimeout(inflight, remote.timeout ?? DEFAULT_TIMEOUT, `加载远程入口 ${sanitizeUrl(url)}`).catch((e) => {
-      if ((e as any)?.[TIMEOUT_ERR] && remote.entryInflight.get(url) === inflight) {
+    const release = () => {
+      if (remote.entryInflight.get(url) === inflight) {
         remote.entryInflight.delete(url)
         remote.entryFailCounts.set(url, fails + 1)
       }
+    }
+    if (!cached) {
+      remote.entryInflight.set(url, inflight)
+      inflight.catch(release)
+    }
+    return withTimeout(inflight, remote.timeout ?? DEFAULT_TIMEOUT, `加载远程入口 ${sanitizeUrl(url)}`).catch((e) => {
+      if ((e as any)?.[TIMEOUT_ERR]) release()
       throw e
     })
   }

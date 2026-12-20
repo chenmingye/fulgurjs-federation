@@ -1,5 +1,11 @@
 # 当前发布说明
 
+## 6.17.1
+
+- **React 桥接卸载顺序、布局透明性与旧代次竞态加固**：`defineBridgeApp` / `defineApplication` 的每轮隔离 slot 改为 `display: contents`（带 `data-fulgurjs-react-slot` 标记），避免干扰外层 Flex/Grid 布局；React 宿主异步卸载路径将 `disposeResources` 严格移至 `root.unmount()`（含组件 `useEffect` cleanup）之后执行；`createReactBridgeApp` 为延迟 `onUnmountError` 增加代次守卫，防止快速切换 `sessionKey` 或 StrictMode 重挂时旧代次迟到卸载异常误封锁健康新实例。
+- **`createScope` 双重载类型文档对齐**：中英文类型参考与桥接指南同步补齐 `createScope<K = unknown>(): BridgeTaskScope<K | undefined>` 与 `createScope<K>(initialKey: K): BridgeTaskScope<K>` 精确双重载签名。
+- **`runtime.js` 体积门禁严格复原**：精简 `importEntry` 重复释放逻辑，保持 `runtime.js` gzip 严守既有 `11328B` 硬门禁不放宽。
+
 ## 6.17.0
 
 - **桥接激活/失活与异步任务守卫（Vue KeepAlive & `active` 控制）**：`createVueBridgeApp` 与 `createReactBridgeApp` 新增可选 `active?: boolean` 属性；Vue 宿主同时融合 `<KeepAlive>` 的 `onDeactivated`/`onActivated`，失活不重挂、不强杀子应用，重新激活自动同步路由。子应用工厂上下文（`VueBridgeAppContext` / `ReactBridgeAppContext` / `VueApplicationContext` / `ReactApplicationContext`）继承 `BridgeLifecycle`，新增 `isMounted()`、`isActive()`、`onActiveChange(listener)`、`capture(getKey?, options?)` 与 `createScope(initialKey?)`（`BridgeTaskScope`）。`capture()` 采用永久失效语义（前台任务失活、观测到换单、卸载或失活态创建后永不复活）；`createScope()` 通过 `setKey()` / `invalidate()` 同步推进代次，即使在 `A → B → A` 期间从未调用守卫或同记录作为新实例重开，也能零监听开销地使旧前台与 `allowInactive: true` 后台任务永久失效。
