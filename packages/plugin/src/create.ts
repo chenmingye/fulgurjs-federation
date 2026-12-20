@@ -182,10 +182,20 @@ export function copyTemplate(from: string, to: string): CopyOutcome {
   return copyMissingFiles(from, to, conflicts)
 }
 
-/** 复制后的完整性校验：缺任一关键文件即失败（防半份模板 / 包收录遗漏） */
+/** 复制后的完整性校验：缺任一关键文件即失败（防半份模板 / 包收录遗漏）
+ * 注：npm 正式包内置模板不附带自指 pnpm-lock.yaml（避免与自身 tarball SHA-512 构成循环依赖），
+ * 安装时由 pnpm install 自动向 npm 官方 registry 校验真实 SHA-512 并生成锁文件。
+ */
 export function validateTemplateDir(dir: string): string[] {
-  const required = ['package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml', 'scripts/dev.mjs', 'scripts/dev.config.json']
+  const required = ['package.json', 'pnpm-workspace.yaml', 'scripts/dev.mjs', 'scripts/dev.config.json']
   return required.filter((f) => !fs.existsSync(path.join(dir, f)))
+}
+
+/** 按目标目录是否已有 pnpm-lock.yaml 决定安装命令（仓库模板支持冻结安装，npm 包模板首次安装自动校验 SHA-512 生成锁文件） */
+export function installCommandText(targetDir: string): string {
+  return fs.existsSync(path.join(targetDir, 'pnpm-lock.yaml'))
+    ? 'pnpm install --frozen-lockfile'
+    : 'pnpm install'
 }
 
 export interface TemplateAppConfig {
@@ -233,7 +243,7 @@ export function formatCreateResult(result: CreateResult): string {
   }
   lines.push('后续步骤：')
   lines.push(`  cd "${result.target}"`)
-  if (!result.installRan) lines.push('  pnpm install --frozen-lockfile')
+  if (!result.installRan) lines.push(`  ${installCommandText(result.target)}`)
   lines.push('  pnpm dev                # 按启动顺序拉起全部应用，失败会整组退出并说明原因')
   lines.push('访问入口（远程先于宿主就绪）：')
   for (const app of apps) {
@@ -385,19 +395,20 @@ export async function createProject(opts: CreateOptions, io: CreateIo): Promise<
 
   let installRan = false
   let installCode: number | undefined
+  const installCmd = installCommandText(target)
   if (opts.install) {
     installRan = true
-    io.log(`[fulgurjs:create] 安装依赖（pnpm install --frozen-lockfile，目录 ${target}）…`)
+    io.log(`[fulgurjs:create] 安装依赖（${installCmd}，目录 ${target}）…`)
     installCode = await io.install(target)
     if (installCode !== 0) {
       throw new Error(
         `[fulgurjs:create] 依赖安装失败（退出码 ${installCode}）。上面的输出包含具体原因；` +
           '常见原因：pnpm 未安装（corepack enable 或 npm i -g pnpm）、registry 不可达、Node 版本过低。\n' +
-          `工程文件已完整保留在 ${target}（便于排查）；修复后进入该目录手动执行 pnpm install --frozen-lockfile 再 pnpm dev`,
+          `工程文件已完整保留在 ${target}（便于排查）；修复后进入该目录手动执行 ${installCmd} 再 pnpm dev`,
       )
     }
   } else {
-    io.log('[fulgurjs:create] 按要求跳过安装（--no-install）：进入目录后先执行 pnpm install --frozen-lockfile')
+    io.log(`[fulgurjs:create] 按要求跳过安装（--no-install）：进入目录后先执行 ${installCmd}`)
   }
   const result: CreateResult = {
     template: templateName,
@@ -440,11 +451,14 @@ export async function pnpmUnavailableReason(): Promise<string | undefined> {
 
 /** CLI 默认安装器：继承 stdio 透传原因，退出码原样返回；json 模式传 'stderr' 保持 stdout 数据流纯净 */
 export function defaultInstall(cwd: string, output: 'inherit' | 'stderr' = 'inherit'): Promise<number> {
+  const args = fs.existsSync(path.join(cwd, 'pnpm-lock.yaml'))
+    ? ['install', '--frozen-lockfile']
+    : ['install']
   return new Promise((resolve) => {
     const child =
       output === 'inherit'
-        ? spawn('pnpm', ['install', '--frozen-lockfile'], { cwd, stdio: 'inherit' })
-        : spawn('pnpm', ['install', '--frozen-lockfile'], { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+        ? spawn('pnpm', args, { cwd, stdio: 'inherit' })
+        : spawn('pnpm', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
     if (output === 'stderr') {
       child.stdout?.on('data', (c) => process.stderr.write(c))
       child.stderr?.on('data', (c) => process.stderr.write(c))

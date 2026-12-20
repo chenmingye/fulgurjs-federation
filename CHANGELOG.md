@@ -1,5 +1,10 @@
 # 当前发布说明
 
+## 6.17.2
+
+- **五套正式模板自动版本同步与永久发版门禁**：新增 `packages/plugin/scripts/sync-template-versions.mjs`（自动同步五套正式模板全部 12 个子应用 `@fulgurjs/federation` 依赖至当前发布版本）与 `packages/plugin/scripts/check-template-versions.mjs`（纳入 `packages/plugin` 的 `build` 与 CI 发布门禁，拒绝旧版本残留、子应用遗漏、`file:`/`link:`/`workspace:`/本地路径依赖、源模板与包内模板漂移及自指锁文件）。
+- **彻底解决包内置模板锁文件与自身 tarball SHA-512 的循环依赖**：五套正式模板全部 12 个子应用依赖精确同步为 `6.17.2`；`sync-package-examples.mjs` 打包 npm 包内置模板时不再附带自指的 `pnpm-lock.yaml`，`fulgurjs create` 自动按目录是否已有锁文件选择 `pnpm install`（向 npm 官方 registry 校验真实 SHA-512 完整性并生成可冻结安装的 `pnpm-lock.yaml`）或 `pnpm install --frozen-lockfile`；GitHub 仓库 `examples/templates/` 同步保留指向官方 `6.17.2` 真实 SHA-512 的 `pnpm-lock.yaml`。
+
 ## 6.17.1
 
 - **React 桥接卸载顺序、布局透明性与旧代次竞态加固**：`defineBridgeApp` / `defineApplication` 的每轮隔离 slot 改为 `display: contents`（带 `data-fulgurjs-react-slot` 标记），避免干扰外层 Flex/Grid 布局（注意 DOM slot 节点仍存在，外层 `.container > .child` 直接子选择器不匹配内部节点，应使用后代选择器或针对 slot 书写）；React 宿主异步卸载路径（含首次渲染失败清理路径）将 `disposeResources` 严格移至 `root.unmount()`（含组件 `useEffect` cleanup）之后执行；`createReactBridgeApp` 为延迟 `onUnmountError` 增加代次守卫，防止快速切换 `sessionKey` 或 StrictMode 重挂时旧代次迟到卸载异常误封锁健康新实例。

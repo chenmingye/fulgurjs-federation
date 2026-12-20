@@ -39,12 +39,14 @@ test('无 package.json 的演示数据服务不执行包安装', async () => {
 })
 
 
-test('npm 示例同步只收录完整模板，不收录大型集成、门户或依赖缓存', () => {
+test('npm 示例同步只收录完整模板，不收录大型集成、门户、自指锁文件或依赖缓存', () => {
   execFileSync(process.execPath, [path.join(root, 'packages/plugin/scripts/sync-package-examples.mjs')], { cwd: root })
   const output = path.join(root, 'packages/plugin/examples')
   assert.deepEqual(readdirSync(output).sort(), ['README.md', 'templates'])
   for (const template of ['vue-vue', 'react-react', 'vue-host-react-remote', 'react-host-vue-remote', 'showcase']) {
-    assert.ok(existsSync(path.join(output, 'templates', template, 'pnpm-lock.yaml')))
+    // 仓库模板保留 pnpm-lock.yaml；npm 包内置模板刻意排除自指 pnpm-lock.yaml，避免 SHA-512 循环依赖
+    assert.ok(existsSync(path.join(root, 'examples/templates', template, 'pnpm-lock.yaml')), `仓库 ${template} 缺 pnpm-lock.yaml`)
+    assert.ok(!existsSync(path.join(output, 'templates', template, 'pnpm-lock.yaml')), `包内 ${template} 不应携带自指 pnpm-lock.yaml`)
     // create/dev 依赖的模板资产：统一启动器副本 + 启动清单必须随包附带
     assert.ok(existsSync(path.join(output, 'templates', template, 'scripts', 'dev.mjs')), `${template} 缺 scripts/dev.mjs`)
     assert.ok(existsSync(path.join(output, 'templates', template, 'scripts', 'dev.config.json')), `${template} 缺 scripts/dev.config.json`)
