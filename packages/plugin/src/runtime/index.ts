@@ -647,6 +647,17 @@ function createRuntime() {
     const scopeName = opts.shareScope || 'default'
     const key = opts.shareKey || name
     const scope = getScope(scopeName)
+    const pinLocal = () => {
+      registerShare(scopeName, key, localVersion, () => Promise.resolve(instance), {
+        from: 'fulgurjs:local-fallback',
+        loaded: true,
+      })
+      const entry = (scope[key] as Record<string, ShareEntry>)?.[localVersion]
+      if (entry) {
+        entry.value = instance
+        entry.loaded = true
+      }
+    }
     const byName = Object.hasOwn(scope, key) ? (scope[key] as Record<string, ShareEntry>) : undefined
     if (byName && Object.keys(byName).length > 0) {
       try {
@@ -658,16 +669,8 @@ function createRuntime() {
             pick.loaded = true
           } else if (opts.singleton && !pick.pendingGet) {
             // singleton + 选中条目未就绪：首个消费者以本地版本接管（webpack「首个消费者
-            // 定单例」语义）。非 strict 的版本漂移已由 loadShareSync 告警（MFU-010）；
-            // strictVersion 冲突在 selectShareEntry 阶段抛出，到不了这里。
-            // 实例必须登记在其真实版本下；否则后续 strictVersion 会把本地 18
-            // 当成槽位声明的 19，错误地放行不兼容消费。
-            registerShare(scopeName, key, localVersion, () => Promise.resolve(instance), {
-              from: 'fulgurjs:local-fallback', loaded: true,
-            })
-            const local = scope[key][localVersion]
-            local.value = instance
-            local.loaded = true
+            // 定单例」语义）。实例必须登记在其真实版本下，避免误放行 strictVersion。
+            pinLocal()
           }
           // 非 singleton + 版本不一致：不回填（多版本各自持有，不污染他版本槽位）
         }
@@ -676,12 +679,7 @@ function createRuntime() {
       }
       return
     }
-    registerShare(scopeName, key, localVersion, () => Promise.resolve(instance), {
-      from: 'fulgurjs:local-fallback',
-      loaded: true,
-    })
-    const fresh = (scope[key] as Record<string, ShareEntry>)?.[localVersion]
-    if (fresh) fresh.value = instance
+    pinLocal()
   }
 
   async function loadShare(name: string, opts: LoadShareOptions = {}): Promise<any> {

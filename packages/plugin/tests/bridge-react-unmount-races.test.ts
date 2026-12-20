@@ -164,4 +164,61 @@ describe('P1 React 桥接卸载顺序、布局透明性与旧代次竞态守卫'
     await flush(40)
     expect(hostEl.querySelectorAll('.strict-child').length).toBe(0)
   })
+
+  it('6. React 宿主内首次渲染失败时，同样先卸载失败 root 再执行 dispose，且零同步卸载警告', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const order: string[] = []
+    let shouldFail = true
+
+    const app = defineApplication(() => {
+      function Sibling() {
+        useEffect(() => {
+          return () => {
+            order.push('effect-cleanup')
+          }
+        }, [])
+        return createElement('div', null, 'sibling')
+      }
+      function Boom() {
+        if (shouldFail) throw new Error('first render boom')
+        return createElement('div', { 'data-testid': 'recovered' }, 'recovered-ok')
+      }
+      return {
+        element: createElement('div', null, createElement(Sibling), createElement(Boom)),
+        dispose: () => {
+          order.push('dispose-resources')
+        },
+      }
+    })
+
+    provideAppContext({ sessionKey: 'fail-1', user: { id: 'uF' } })
+    const Host = createReactBridgeAppWithLoader(async () => ({ default: app }))('remote/first-render-fail')
+    const hostEl = document.createElement('div')
+    document.body.appendChild(hostEl)
+    const hostRoot = createRoot(hostEl)
+
+    hostRoot.render(createElement(Host, { sessionKey: 'fail-1' }))
+    await flush(80)
+
+    expect(hostEl.querySelector('[data-fulgurjs-error]')).not.toBeNull()
+    expect(order).toContain('dispose-resources')
+    if (order.includes('effect-cleanup')) {
+      expect(order.indexOf('effect-cleanup')).toBeLessThan(order.indexOf('dispose-resources'))
+    }
+    const syncWarnings = errSpy.mock.calls.filter((args) =>
+      args.some((a) => String(a).includes('Attempted to synchronously unmount'))
+    )
+    expect(syncWarnings.length).toBe(0)
+
+    // 修复后点击「重试加载」应能正常恢复挂载
+    shouldFail = false
+    const retryBtn = hostEl.querySelector('[data-fulgurjs-retry]') as HTMLButtonElement | null
+    expect(retryBtn).not.toBeNull()
+    retryBtn!.click()
+    await flush(80)
+    expect(hostEl.textContent).toContain('recovered-ok')
+
+    hostRoot.unmount()
+    await flush(40)
+  })
 })

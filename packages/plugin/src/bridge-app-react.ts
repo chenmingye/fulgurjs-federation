@@ -293,21 +293,23 @@ function createReactAppContract<P extends object>(
           // 首次提交前失败：先同步剥离独占 slot 再清理已创建的 root，不留半挂状态；登记解除后原始错误继续向外抛
           entry.slot?.remove()
           entry.slot = undefined
-          if (entry.root && entry.status === 'live') {
-            const failedRoot = entry.root
-            entry.root = undefined
-            if (entry.reactHostHint) {
-              queueMicrotask(() => {
-                try { failedRoot.unmount() } catch { /* 清理失败以原始错误为准 */ }
-              })
-            } else {
-              try { failedRoot.unmount() } catch { /* 清理失败以原始错误为准 */ }
-            }
-          }
+          const failedRoot = entry.root && entry.status === 'live' ? entry.root : undefined
+          if (failedRoot) entry.root = undefined
           if (entriesByEl.get(el) === entry) entriesByEl.delete(el)
           entry.removeAbortListener()
           controller.abort()
-          try { disposeResources(entry) } catch { /* preserve the first render error */ }
+          if (failedRoot && entry.reactHostHint) {
+            // 与正常 unmount 路径遵守一致的释放顺序：先延后 root.unmount()，再 disposeResources(entry)
+            queueMicrotask(() => {
+              try { failedRoot.unmount() } catch { /* 清理失败以原始错误为准 */ }
+              try { disposeResources(entry) } catch { /* preserve the first render error */ }
+            })
+          } else {
+            if (failedRoot) {
+              try { failedRoot.unmount() } catch { /* 清理失败以原始错误为准 */ }
+            }
+            try { disposeResources(entry) } catch { /* preserve the first render error */ }
+          }
           throw e
         },
       ).then(() => undefined)
