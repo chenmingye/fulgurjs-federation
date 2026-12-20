@@ -125,7 +125,7 @@ export function auditTemplateVersions({
             errors.push(`[repo-lock] ${template}/pnpm-lock.yaml 中 @fulgurjs/federation@${expectedVersion} 缺少有效 sha512 integrity`)
           }
         }
-        if (/(?:file:|link:|workspace:|\/Users\/|\/private\/tmp\/)/i.test(lockContent)) {
+        if (/(?:\b(?:file|link|workspace):|\/Users\/|\/private\/tmp\/)/i.test(lockContent)) {
           errors.push(`[repo-lock] ${template}/pnpm-lock.yaml 含有禁止的本地/协议路径`)
         }
       }
