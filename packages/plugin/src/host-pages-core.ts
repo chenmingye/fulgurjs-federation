@@ -6,9 +6,9 @@
  * 保活策略由各框架适配器自行负责（不把 Vue 的卸载策略强加给 React，反之亦然）。
  */
 import { definePages, type PageRouteLike, type RemoteSchemaEntry } from './pages'
-// 码值常量只取字符串（不引 FgError 类）：host-pages-core 同时进 Vue/React 适配器 bundle，
+// 码值常量与安全文本提取（不引 FgError 类）：host-pages-core 同时进 Vue/React 适配器 bundle，
 // react-adapter 的 gzip 预算余量极小；错误形态沿用 runtime MFU-002 先例（Error + code/details）。
-import { ErrorCodes } from './runtime/errors'
+import { ErrorCodes, diagnosticMessage } from './runtime/errors'
 
 /** 页面表数据项（两个框架适配器共用；展示项 fallback/error 等在各适配器定义） */
 export interface HostPagesCoreOptions {
@@ -134,6 +134,42 @@ export const remoteNameOf = (spec: string): string => spec.slice(0, spec.indexOf
 /** spec 拆出 module 名（无分隔符时 undefined） */
 export const moduleNameOf = (spec: string): string | undefined =>
   spec.includes('/') ? spec.slice(spec.indexOf('/') + 1) : undefined
+
+const REMOTE_ERROR_SUMMARIES: Record<string, string> = {
+  'MFU-001': '无法连接到远程应用或入口文件加载失败，请确认远程服务已启动、地址和网络正常。',
+  'MFU-003': '宿主与远程的共享依赖版本不兼容，请检查双方 shared 配置与依赖版本。',
+  'MFU-006': '远程应用未导出该模块，请核对远程 exposes 名称与此处引用是否一致。',
+  'MFU-008': '未找到该远程应用的注册配置，请核对宿主 remotes 中的名称拼写。',
+  'MFU-018': '远程模块已加载，但默认导出不是合法组件，请检查该文件的 export default。',
+  'MFU-019': '远程组件与宿主使用了不同的框架运行时实例，请检查 shared 配置。',
+  'MFU-020': '远程模块已加载成功，但组件内部执行报错导致无法渲染，请查看控制台调用栈。',
+}
+
+/** 远程组件默认错误卡片的统一文案（Vue/React 适配器共用：白话摘要 + 可折叠技术详情） */
+export function describeRemoteError(error: unknown, phase: 'load' | 'render' = 'load'): {
+  code: string
+  title: string
+  summary: string
+  message: string
+  guide: string
+  recoverHint: string
+} {
+  const err = error as (Error & { code?: string }) | undefined
+  const code = err?.code ?? (phase === 'render' ? ErrorCodes.REMOTE_RENDER_ERROR : 'UNKNOWN')
+  const title = phase === 'load' ? `远程组件加载失败（错误码 ${code}）` : `远程组件渲染出错（错误码 ${code}）`
+  const summary =
+    phase === 'render'
+      ? REMOTE_ERROR_SUMMARIES['MFU-020']
+      : REMOTE_ERROR_SUMMARIES[code] ?? '未能完成远程组件加载，请先点击重试或展开下方技术详情排查。'
+  const message = diagnosticMessage(err ?? error ?? 'unknown error')
+  const guide =
+    phase === 'render'
+      ? '修法：查看浏览器 console 中的组件调用栈定位远程组件内部的渲染异常（错误抛自远程代码本身，与网络加载无关）。'
+      : '修法：① 核对 spec 的「远程名/expose 名」与远程应用 exposes 是否一致（MFU-006/008/018）；② 核对 remotes 地址端口与远程服务可达性、remoteEntry 是否可访问（MFU-001）；③ 查看 window 的 fulgurjs:error 事件与 console 同源错误，开发态可在控制台运行 __FULGURJS_DIAGNOSE__()。'
+  const recoverHint =
+    '「重试加载」在当前页面重建加载；若浏览器已缓存失败的模块（如远程静态子依赖曾加载失败），请用「刷新页面重试」——它会整页刷新（保留当前地址），未保存的页面状态会丢失。'
+  return { code, title, summary, message, guide, recoverHint }
+}
 
 export function createHostPagesCore(options: HostPagesCoreOptions): HostPagesCore {
   const { pages, remotePrefixes, deriveSpec, schema, strict, base } = options

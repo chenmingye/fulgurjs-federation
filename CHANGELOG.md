@@ -1,5 +1,13 @@
 # 当前发布说明
 
+## 6.17.4
+
+- **开发态白屏哨兵与一键诊断面（生产构建零字节开销）**：在 Vite `serve` 阶段自动注入开发态白屏哨兵与 `window.__FULGURJS_DIAGNOSE__()`（不进入任何生产产物，`runtime.js` gzip 保持 `11257B ≤ 11328B`），当桥接容器长期 `idle`（等待登录态/`session` 返回空）、长期 `pending`（远程未启动或预构建卡住）、`ready` 但高度塌陷为 `0px`（父容器未设高度），或 `ready` 但内部无可见 DOM（子路由 404 或内部渲染报错）时，按状态去重在控制台自动输出中文提示；同时在 Vite dev server 暴露 `<base>/@fulgurjs-inspect`（及 `?format=json`）内置诊断面板，实时探测各 `remotes` 连通性并展示配置与主页面运行态报告。
+- **Vue 子应用路由未匹配（404）白屏提示**：`defineBridgeApp` / `defineApplication` 在子应用 Vue Router 就绪并挂载后，若 `currentRoute.matched` 为空则立即输出中文控制台提示，指出未匹配路径并引导核对 `routing.basePath` 与子应用路由表。
+- **默认错误卡片可读性全面升级（白话摘要 + 可折叠技术详情）**：重构 Vue/React 远程组件与桥接宿主的默认错误卡片，首屏仅突出显示错误标题、按错误码映射的一句话大白话原因摘要与操作按钮（`重试加载` / `刷新页面重试`），将完整三段式技术详情与排障指引收纳进原生 `<details>` 折叠区（保留全部 `data-fulgurjs-*` 标记与重试/刷新恢复契约，且 `react-adapter.js` gzip 由 `4358B` 降至 `4021B`）。
+- **Vue 远程组件内部渲染错（`MFU-020`）可见性与一键内置卡片**：保持默认传播语义不变（仍正常送达业务 `app.config.errorHandler`），同时打印清晰的控制台白屏归因提示；`remoteComponent` 与 `createHostPages` 的 `renderErrorComponent` 新增支持布尔值 `true`，一行即可启用内置渲染错误卡片并提供同页重试恢复。
+- **五套模板同步与文档对齐**：同步中英文参考文档与排障手册，并将 5 套正式模板共 12 个子应用依赖同步至 `6.17.4`。
+
 ## 6.17.3
 
 - **React 宿主自动会话能力对齐 Vue**：`createReactBridgeApp` 新增 `session`（同步返回非敏感用户标识 getter）与 `sessionStorageKey` 选项，与 Vue 宿主共用框架无关核心（`bridge-session-auto-core`）及同一页面镜像/`sessionStorage` 命名空间；支持同身份刷新与 token 轮换不重挂、换号自动卸载重挂、登出清空自有上下文、`undefined` 恢复期保留记录、React StrictMode 幂等，且 `/react` 入口继续保持零 Vue 依赖（`bridge-host-react.js` gzip 3141B ≤ 4096B）。

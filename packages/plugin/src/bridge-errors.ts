@@ -183,18 +183,39 @@ export function routingChannelNotProvidedError(spec: string): FgError {
   )
 }
 
+const BRIDGE_ERROR_SUMMARIES: Record<string, string> = {
+  'MFU-001': '无法连接到子应用或入口文件加载失败，请确认子应用服务已启动且网络可达。',
+  'MFU-006': '子应用未导出该桥接入口，请核对子应用 exposes 与此处引用名称是否一致。',
+  'MFU-008': '未找到该子应用的注册配置，请核对宿主 remotes 中的名称拼写。',
+  'MFU-015': '子应用入口未导出合法的桥接契约，请检查默认导出是否使用 defineBridgeApp()。',
+  'MFU-017': '桥接会话状态与宿主当前登录态不一致，请检查 session / sessionKey 配置。',
+  'MFU-030': '子应用与宿主的路由同步前缀配置有误或冲突，请检查 routing.basePath。',
+  'MFU-031': '子应用未声明路由同步协议，请在 defineBridgeApp 中补充 { routing: true }。',
+  'MFU-032': '子应用路由导航目标越界或参数非法，请检查目标路径是否位于 basePath 内。',
+  'MFU-033': '子应用初始路由或同步导航失败，请检查子应用路由守卫与重定向逻辑。',
+  'MFU-034': '子应用要求路由同步，但宿主桥接组件未传入 routing 属性。',
+}
+
 /** 桥接宿主默认错误占位的统一文案与错误码派生（Vue/React 宿主共用，保持两端口径一致） */
 export function bridgeErrorViewCopy(error: unknown, canRetry: boolean): {
   code: string
   title: string
+  summary: string
   message: string
   hint: string
 } {
   const err = error as (Error & { code?: string }) | undefined
   const code = err?.code ?? 'UNKNOWN'
+  const summary =
+    code === 'MFU-016'
+      ? canRetry
+        ? '子应用挂载或上下文准备阶段执行失败，请展开技术详情查看内部报错。'
+        : '子应用卸载失败导致容器已封锁，请点击下方「刷新页面重试」恢复页面。'
+      : BRIDGE_ERROR_SUMMARIES[code] ?? '子应用加载或挂载失败，请先尝试重试或展开下方技术详情排查。'
   return {
     code,
     title: `桥接应用加载失败（错误码 ${code}）`,
+    summary,
     message: diagnosticMessage(error ?? 'unknown error'),
     hint: canRetry
       ? '「重试加载」在当前页面重建挂载；若浏览器已缓存失败的模块，请用「刷新页面重试」——它会整页刷新（保留当前地址），未保存的页面状态会丢失。'

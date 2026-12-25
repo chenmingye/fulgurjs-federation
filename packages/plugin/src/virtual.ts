@@ -385,6 +385,11 @@ export function genInitModule(
     }
   })
 
+  // 仅 dev serve 阶段挂入白屏哨兵与 window.__FULGURJS_DIAGNOSE__()；生产构建零字节引入。
+  if (command === 'serve') {
+    lines.push(`import "virtual:fulgurjs-dev-inspect";`)
+  }
+
   return `${lines.join('\n')}\n`
 }
 

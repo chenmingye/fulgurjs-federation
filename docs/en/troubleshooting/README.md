@@ -98,4 +98,6 @@ npx @fulgurjs/federation check-pages      # Per-page hosts: page table ↔ remot
 npx @fulgurjs/federation doctor --base <URL> --apps <subdirs,...>   # Deployment-side checkup (exit code 1 usable in CI)
 ```
 
-Browser side: `window.__FULGURJS_INFO__` (per-remote status/duration/setup stage), `window.__FULGURJS_SCOPE__` (shared negotiation), `window.__FULGURJS_APP_CONFIG__` (the AppContext mirror), and the `fulgurjs:error` event.
+Browser side: `window.__FULGURJS_INFO__` (per-remote status/duration/setup stage plus up to 50 recent error summaries), `window.__FULGURJS_SCOPE__` (shared negotiation), `window.__FULGURJS_APP_CONFIG__` (the AppContext mirror), and the `fulgurjs:error` event.
+
+Dev-mode diagnostics (zero production bundle overhead): open `<base>/@fulgurjs-inspect` in the browser to probe all configured remotes and inspect config, or run `window.__FULGURJS_DIAGNOSE__()` in DevTools console to inspect live bridge container sizes/status, share scopes, and recent errors. A dev white-screen sentinel automatically warns once in the console when a bridge container stays `idle`/`pending`, collapses to `0px` height after mount, or mounts with empty visible DOM (for example an unmatched child route).

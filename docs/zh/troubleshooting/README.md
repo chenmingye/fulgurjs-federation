@@ -98,4 +98,6 @@ npx @fulgurjs/federation check-pages      # 逐页接入宿主：页面表 ↔ �
 npx @fulgurjs/federation doctor --base <URL> --apps <子目录,...>   # 部署面体检（CI 可用退出码 1）
 ```
 
-浏览器侧：`window.__FULGURJS_INFO__`（各 remote 状态/耗时/setup 阶段）、`window.__FULGURJS_SCOPE__`（shared 协商）、`window.__FULGURJS_APP_CONFIG__`（AppContext 镜像）、`fulgurjs:error` 事件。
+浏览器侧：`window.__FULGURJS_INFO__`（各 remote 状态/耗时/setup 阶段及最近 50 条错误摘要）、`window.__FULGURJS_SCOPE__`（shared 协商）、`window.__FULGURJS_APP_CONFIG__`（AppContext 镜像）、`fulgurjs:error` 事件。
+
+开发态排障（零生产体积开销）：浏览器访问 `<base>/@fulgurjs-inspect` 可打开内置诊断面板实时探测所有远程连通性；在业务页控制台执行 `window.__FULGURJS_DIAGNOSE__()` 可一键打印桥接容器尺寸/状态/白屏嫌疑、共享依赖表与最近错误。开发态自动开启白屏哨兵，当桥接容器长期 `idle`/`pending`、挂载后高度塌陷为 `0px` 或容器无可见内容（如子路由 404）时会在控制台自动输出中文提示。

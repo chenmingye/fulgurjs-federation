@@ -332,7 +332,7 @@ Semantics:
 
 ### Own render failures in a critical business region
 
-**A loading placeholder does not imply that every internal component error produces UI.** `errorComponent` handles entry, module, initialization and Provider loading failures. A component's setup/render exception occurs after loading. A Vue application's global errorHandler may only log it, and an error event does not create business UI. Configure `renderErrorComponent` explicitly when a form must retain the host layout and offer feedback and recovery in its own region.
+**A loading placeholder does not imply that every internal component error produces UI.** `errorComponent` handles entry, module, initialization and Provider loading failures. A component's setup/render exception occurs after loading. A Vue application's global errorHandler may only log it, and an error event does not create business UI. Configure `renderErrorComponent: true` (built-in error card) or a custom component (`renderErrorComponent: RemoteErrorPanel`) explicitly when a form must retain the host layout and offer feedback and recovery in its own region.
 
 ```ts
 // Consumer: preserve the remote entry and generated props; add regional error display.

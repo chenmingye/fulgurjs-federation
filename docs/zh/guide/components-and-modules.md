@@ -334,7 +334,7 @@ const RemotePanel = remoteComponent('remote-a/Panel', {
 
 ### 在关键业务区域接管真实渲染错误
 
-**加载错误有占位，不等于所有组件内部异常都有页面提示。** `errorComponent` 处理入口、模块、初始化和Provider加载失败；组件已经拿到后，其内部setup/render抛错属于另一阶段。Vue项目的全局errorHandler可能只记日志，错误事件也不会自动创建业务UI。因此，要求失败时保留宿主框架、在表单原位置提示并恢复的业务，应显式配置 `renderErrorComponent`。
+**加载错误有占位，不等于所有组件内部异常都有页面提示。** `errorComponent` 处理入口、模块、初始化和Provider加载失败；组件已经拿到后，其内部setup/render抛错属于另一阶段。Vue项目的全局errorHandler可能只记日志，错误事件也不会自动创建业务UI。因此，要求失败时保留宿主框架、在表单原位置提示并恢复的业务，应显式配置 `renderErrorComponent: true`（使用内置报错卡片）或传入自定义组件 `renderErrorComponent: RemoteErrorPanel`。
 
 ```ts
 // 消费方：原远程入口与生成props类型不变，只增加本区域的错误展示。

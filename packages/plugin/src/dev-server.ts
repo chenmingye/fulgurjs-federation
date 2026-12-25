@@ -11,6 +11,12 @@ import { createDevTypesServer, isTypesInputChange, type DevTypesServer } from '.
 import { startRemoteTypesSyncLoop, removeGeneratedTypes } from './dts-sync'
 import { probeRemotesAndBuildSchema, genEmptyRemoteSchemaModule, genRemoteSchemaModule } from './remote-schema'
 import { formatFulgurjsDiagnostic } from './diagnostics'
+import {
+  DEV_INSPECT_PATH,
+  buildDevInspectPayload,
+  genDevInspectHtml,
+  probeDevRemotes,
+} from './dev-inspect'
 import { corsHeadersFor } from './dev-cors'
 
 export interface DevServerContext {
@@ -212,6 +218,47 @@ export function createDevServerController(): DevServerController {
           return
         }
         next()
+      })
+    }
+
+    // ---- 开发态诊断面板：/@fulgurjs-inspect（HTML）与 /@fulgurjs-inspect?format=json（JSON+实时探针）----
+    // 挂在 remote 端点之后、404 兜底之前；宿主、远程、双向联邦均可直接访问，零生产体积开销。
+    {
+      const baseNorm = ctx.base
+      server.middlewares.use((req, res, next) => {
+        const rawUrl = req.url ?? ''
+        const qIdx = rawUrl.indexOf('?')
+        const pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx)
+        const query = qIdx === -1 ? '' : rawUrl.slice(qIdx + 1)
+        const stripped = pathname.startsWith(baseNorm) ? `/${pathname.slice(baseNorm.length)}` : pathname
+        if (stripped !== DEV_INSPECT_PATH) {
+          next()
+          return
+        }
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.statusCode = 405
+          res.end('Method Not Allowed')
+          return
+        }
+        const params = new URLSearchParams(query)
+        if (params.get('format') === 'json') {
+          void probeDevRemotes(n)
+            .then((probes) => {
+              const payload = { ...buildDevInspectPayload(n, baseNorm), probes }
+              res.setHeader('Content-Type', 'application/json; charset=utf-8')
+              res.setHeader('Cache-Control', 'no-cache')
+              res.end(JSON.stringify(payload, null, 2))
+            })
+            .catch((e) => {
+              res.statusCode = 500
+              res.setHeader('Content-Type', 'application/json; charset=utf-8')
+              res.end(JSON.stringify({ error: String((e as Error)?.message ?? e) }))
+            })
+          return
+        }
+        res.setHeader('Content-Type', 'text/html; charset=utf-8')
+        res.setHeader('Cache-Control', 'no-cache')
+        res.end(genDevInspectHtml(n, baseNorm))
       })
     }
 

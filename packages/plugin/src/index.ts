@@ -50,6 +50,7 @@ import { genEmptyRemoteSchemaModule } from './remote-schema'
 import { formatFulgurjsDiagnostic, debugLog, redactModulePath } from './diagnostics'
 import { isNonLoopbackHost } from './dev-cors'
 import { createDevServerController } from './dev-server'
+import { DEV_INSPECT_VIRTUAL_ID, genDevInspectClientScript } from './dev-inspect'
 import {
   configureBuildManualChunks,
   configureRolldownOutputOptions,
@@ -481,6 +482,7 @@ export function federation(options: FederationOptions): Plugin[] {
       if (bareClean === RUNTIME_VIRTUAL_ID) return RESOLVED.runtime
       if (bareClean === RUNTIME_PROXY_VIRTUAL_ID) return RESOLVED.runtimeProxy
       if (bareClean === INIT_VIRTUAL_ID) return RESOLVED.init
+      if (bareClean === DEV_INSPECT_VIRTUAL_ID && state.command === 'serve') return '\0' + DEV_INSPECT_VIRTUAL_ID
       if (bareClean.startsWith('virtual:fulgurjs-bootstrap:')) return '\0' + bareClean
       if (bareClean === 'virtual:fulgurjs-remote-schema') return bareClean
       if (bareClean === 'virtual:fulgurjs-api-facade') return bareClean
@@ -523,6 +525,9 @@ export function federation(options: FederationOptions): Plugin[] {
       }
       if (clean === 'virtual:fulgurjs-init' && state.normalized) {
         return genInitModule(state.normalized, state.command)
+      }
+      if (clean === DEV_INSPECT_VIRTUAL_ID && state.command === 'serve' && state.normalized) {
+        return genDevInspectClientScript(state.normalized, state.base)
       }
       if (clean === 'virtual:fulgurjs-provides' && state.normalized) {
         return genDevProvides(state.normalized)

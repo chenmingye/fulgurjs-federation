@@ -78,7 +78,8 @@ const ERROR_STYLE: Record<string, string> = {
   background: '#fef0f0', color: '#c45656', fontSize: '13px', lineHeight: '1.6',
   boxSizing: 'border-box',
 }
-const MESSAGE_STYLE = { margin: '0 0 8px', wordBreak: 'break-all' } as const
+const MESSAGE_STYLE = { margin: '6px 0', whiteSpace: 'pre-wrap', wordBreak: 'break-all' } as const
+const DETAILS_STYLE = { margin: '10px 0 0', paddingTop: '8px', borderTop: '1px solid #fbc4c4', fontSize: '12px' } as const
 const BUTTON_STYLE = {
   padding: '4px 14px', marginRight: '8px', border: '1px solid #c45656',
   borderRadius: '4px', background: '#c45656', color: '#fff',
@@ -91,18 +92,24 @@ const SECONDARY_BUTTON_STYLE = {
 } as const
 
 function DefaultBridgeErrorView({ error, retry, blocked }: { error: unknown; retry: () => void; blocked?: boolean }): ReactNode {
-  const { code, title, message, hint } = bridgeErrorViewCopy(error, !blocked)
+  const { code, title, summary, message, hint } = bridgeErrorViewCopy(error, !blocked)
   return createElement('div', { style: ERROR_STYLE, 'data-fulgurjs-error': code }, [
     createElement('p', { key: 't', style: { margin: '0 0 4px', fontWeight: 600 } }, title),
-    createElement('p', { key: 'm', style: MESSAGE_STYLE }, message),
-    createElement('p', { key: 'n', style: { margin: '0 0 10px' } }, hint),
-    blocked
-      ? null
-      : createElement('button', { key: 'r', type: 'button', style: BUTTON_STYLE, 'data-fulgurjs-retry': '', onClick: retry }, '重试加载'),
-    createElement('button', {
-      key: 'rl', type: 'button', style: SECONDARY_BUTTON_STYLE, 'data-fulgurjs-reload': '',
-      onClick: () => window.location.reload(),
-    }, '刷新页面重试'),
+    createElement('p', { key: 's', style: { margin: '0 0 10px' } }, summary),
+    createElement('div', { key: 'a' }, [
+      blocked
+        ? null
+        : createElement('button', { key: 'r', type: 'button', style: BUTTON_STYLE, 'data-fulgurjs-retry': '', onClick: retry }, '重试加载'),
+      createElement('button', {
+        key: 'rl', type: 'button', style: SECONDARY_BUTTON_STYLE, 'data-fulgurjs-reload': '',
+        onClick: () => window.location.reload(),
+      }, '刷新页面重试'),
+    ]),
+    createElement('details', { key: 'd', style: DETAILS_STYLE }, [
+      createElement('summary', { key: 'ds', style: { cursor: 'pointer', fontWeight: 500 } }, '展开技术详情与排障步骤'),
+      createElement('p', { key: 'm', style: MESSAGE_STYLE }, message),
+      createElement('p', { key: 'n', style: { margin: 0 } }, hint),
+    ]),
   ])
 }
 

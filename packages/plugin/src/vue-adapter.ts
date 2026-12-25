@@ -1,10 +1,11 @@
 /** Vue 适配层只接收加载函数，不静态引用运行时内核。 */
 import { defineAsyncComponent, defineComponent, getCurrentInstance, h, onErrorCaptured, ref, openBlock, createVNode, createElementVNode, shallowRef, onActivated, onUnmounted, version as vueRuntimeVersion, type App, type Component, type Directive, type PropType } from 'vue'
 import type { PageRouteLike, RemoteSchemaEntry } from './pages'
-import { ErrorCodes, diagnosticMessage } from './runtime/errors'
+import { ErrorCodes } from './runtime/errors'
 import {
   cleanCompName,
   createHostPagesCore,
+  describeRemoteError,
   noRenderableExportError,
   readSessionKey,
   remoteNameOf,
@@ -61,13 +62,13 @@ export interface RemoteComponentOptions {
   loadingComponent?: Component
   errorComponent?: Component
   /**
-   * 远程组件子树渲染错误占位（P01 可选接线）：提供后，本组件边界接管远程组件内部
-   * setup/render/嵌套异步组件的渲染错误——停止该错误向全局继续传播（本边界已消费），
-   * 渲染此组件（props：error 原始异常 + retry 重新挂载远程组件）。
-   * 未提供时仅观测上报（fulgurjs:error，错误码 MFU-020，原始异常保留在 cause），
-   * 不改变错误传播语义——业务 errorHandler / onErrorCaptured 行为与接入前完全一致。
+   * 远程组件子树渲染错误占位（P01 可选接线）：
+   * - 传入 `true`：使用内置中文错误卡片（白话摘要 + 可折叠技术详情 + 重试按钮），停止错误继续传播；
+   * - 传入自定义组件：渲染此组件（props：error 原始异常 + retry 重新挂载远程组件），停止错误继续传播；
+   * - 省略或 `false`：仅观测上报（fulgurjs:error，错误码 MFU-020，原始异常保留在 cause）并打印控制台诊断，
+   *   不改变错误传播语义——业务 errorHandler / onErrorCaptured 行为与接入前完全一致。
    */
-  renderErrorComponent?: Component
+  renderErrorComponent?: Component | boolean
   retries?: number
   delay?: number
   timeout?: number
@@ -90,13 +91,13 @@ const SECONDARY_BUTTON_STYLE = {
   fontSize: '13px', cursor: 'pointer',
 } as const
 
+const DETAILS_STYLE = 'margin:10px 0 0;padding-top:8px;border-top:1px solid #fbc4c4;font-size:12px'
+const DETAIL_MSG_STYLE = 'margin:6px 0;white-space:pre-wrap;word-break:break-all'
+
 /**
- * 默认错误占位（加载阶段）：错误码 + 现象 + 修法 + 两个用户恢复操作。
- * - 「重试加载」：同页重建加载链（重跑真实 loader，含 beforeLoad；运行时缓存语义不变；
- *   entry/expose 失败经 fulgurjs_retry 换 URL 穿透浏览器失败缓存）。retrying 期间按钮禁用。
- * - 「刷新页面重试」：整页恢复。浏览器 module map 会缓存静态子依赖的失败
- *  （同 URL 再 import 直接拒绝），同页重试无法穿透时由用户点击刷新清除；
- *   保留 pathname/query/hash，不追加随机参数，绝不自动触发（无刷新循环）。
+ * 默认错误占位（加载阶段 / renderErrorComponent: true 渲染错误阶段共用）：
+ * 顶部只展示普通开发者一眼能懂的标题、一句话白话摘要与操作按钮；
+ * 完整三段式技术详情与取证指引收纳在可折叠 `<details>` 内，不刷满屏幕。
  * 自定义 errorComponent 完全接管展示（契约不变：只接收 error prop），不注入按钮。
  */
 const RemoteErrorPlaceholder = /*#__PURE__*/ defineComponent({
@@ -105,15 +106,14 @@ const RemoteErrorPlaceholder = /*#__PURE__*/ defineComponent({
     error: { type: Object as PropType<unknown>, default: undefined },
     retry: { type: Function as PropType<() => void>, required: false, default: undefined },
     retrying: { type: Boolean, default: false },
+    phase: { type: String as PropType<'load' | 'render'>, default: 'load' },
   },
   setup(props) {
     const reloadPage = (): void => {
       window.location.reload()
     }
     return () => {
-      const err = props.error as (Error & { code?: string }) | undefined
-      const code = err?.code ?? 'UNKNOWN'
-      const message = diagnosticMessage(err ?? props.error ?? 'unknown error')
+      const { code, title, summary, message, guide, recoverHint } = describeRemoteError(props.error, props.phase)
       const buttons = [
         props.retry
           ? h('button', {
@@ -121,18 +121,23 @@ const RemoteErrorPlaceholder = /*#__PURE__*/ defineComponent({
               disabled: props.retrying, onClick: () => props.retry?.(),
             }, props.retrying ? '加载中…' : '重试加载')
           : null,
-        h('button', {
-          key: 'reload', style: SECONDARY_BUTTON_STYLE, type: 'button', 'data-fulgurjs-reload': '',
-          disabled: props.retrying, onClick: reloadPage,
-        }, '刷新页面重试'),
+        props.phase === 'load'
+          ? h('button', {
+              key: 'reload', style: SECONDARY_BUTTON_STYLE, type: 'button', 'data-fulgurjs-reload': '',
+              disabled: props.retrying, onClick: reloadPage,
+            }, '刷新页面重试')
+          : null,
       ].filter(Boolean)
       return h('div', { style: ERROR_STYLE, 'data-fulgurjs-error': code }, [
-        h('p', { style: 'margin:0 0 4px;font-weight:600' }, `远程组件加载失败（错误码 ${code}）`),
-        h('p', { style: 'margin:0 0 8px;word-break:break-all' }, message),
-        h('p', { style: 'margin:0 0 8px' }, '修法：① 核对 spec 的「远程名/expose 名」与远程应用 exposes 是否一致（MFU-006/008/018）；② 核对 remotes 地址端口与远程服务可达性、remoteEntry 是否可访问（MFU-001）；③ 查看 window 的 fulgurjs:error 事件与 console 同源错误定位根因。'),
-        h('p', { style: 'margin:0 0 8px' }, '下一步取证（按事实区分，不预判结论）：① 本错误上方「原因」与 fulgurjs:error 事件的 details.stage 标明失败阶段——container=入口/网络，expose=模块求值/导出，setup=远程初始化，render=远程组件内部渲染；前置校验或配置类拒绝不发起网络请求，Network 面板零新请求也可能完全正常。② Network 面板确有红色请求时，读该请求实际 status 与响应内容（404/502=资源缺失或代理错误；200 但返回 HTML=入口被 SPA fallback 误回退）。③ Network 面板零新请求且消息含 import/Failed to fetch：可能是浏览器缓存了上次同 URL 的 import 失败（module map 对失败 URL 不再发请求），也可能是加载前的本地校验拒绝——先用「刷新页面重试」整页重试再判断。④ 外壳正常而内部空白：可能原因包括远程组件渲染错误被业务 handler 接管、合法空数据或依赖缺失，不等于已确认 shared.vue 实例分裂；核对 window 的 fulgurjs:error（含 MFU-020/019）与 __FULGURJS_SCOPE__ 后再定位。'),
-        h('p', { style: 'margin:0 0 10px' }, '「重试加载」在当前页面重建加载；若浏览器已缓存失败的模块（如远程静态子依赖曾加载失败），请用「刷新页面重试」——它会整页刷新（保留当前地址），未保存的页面状态会丢失。'),
+        h('p', { style: 'margin:0 0 4px;font-weight:600' }, title),
+        h('p', { style: 'margin:0 0 10px' }, summary),
         h('div', { style: 'margin:0' }, buttons),
+        h('details', { style: DETAILS_STYLE }, [
+          h('summary', { style: 'cursor:pointer;font-weight:500' }, '展开技术详情与排障步骤'),
+          h('p', { style: DETAIL_MSG_STYLE }, message),
+          h('p', { style: 'margin:0 0 6px' }, guide),
+          props.phase === 'load' ? h('p', { style: 'margin:0' }, recoverHint) : null,
+        ]),
       ])
     }
   },
@@ -212,20 +217,21 @@ function createRecoverableErrorPlaceholder(
  */
 function remoteRenderBoundary(
   spec: string,
-  renderErrorComponent: Component | undefined,
-): { onErrorCaptured: (err: unknown, instance: unknown, info: string) => boolean | void; error: { value: unknown }; epoch: { value: number }; retry: () => void; view: Component | undefined } {
+  renderErrorComponent: Component | boolean | undefined,
+): { onErrorCaptured: (err: unknown, instance: unknown, info: string) => boolean | void; error: { value: unknown }; epoch: { value: number }; retry: () => void; view: Component | true | undefined } {
   const error = shallowRef<unknown>(undefined)
   const epoch = ref(0)
   const retry = (): void => {
     error.value = undefined
     epoch.value += 1
   }
+  const view: Component | true | undefined = renderErrorComponent === false ? undefined : renderErrorComponent
   const onErrorCaptured = (err: unknown, _instance: unknown, info: string): boolean | void => {
     const reported = Object.assign(
       new Error(
         `现象：远程组件 "${spec}" 的子树内部抛出错误（渲染阶段：${info || '未知'}）。\n` +
           `根因（已证实）：错误抛自远程组件自身的 setup/render/嵌套异步组件，与联邦的模块加载无关；原始异常保留在本错误的 cause 与事件 detail 中。\n` +
-          `修法：查看 cause 的原始调用栈定位远程组件内部代码。需要在本组件位置直接展示错误并提供恢复时，为 remoteComponent/createHostPages 传入 renderErrorComponent（本边界将接管展示，错误不再向全局传播）。`,
+          `修法：查看 cause 的原始调用栈定位远程组件内部代码。需要在本组件位置直接展示错误并提供恢复时，为 remoteComponent/createHostPages 传入 renderErrorComponent: true（使用内置错误卡片）或自定义组件。`,
       ),
       {
         code: ErrorCodes.REMOTE_RENDER_ERROR,
@@ -234,13 +240,17 @@ function remoteRenderBoundary(
       },
     )
     reportRemoteObservation({ remote: remoteNameOf(spec), error: reported })
-    if (renderErrorComponent) {
-      error.value = err
-      return false
+    if (!view) {
+      console.error(
+        `[fulgurjs] 远程组件 "${spec}" 已加载成功，但内部渲染阶段（${info || '未知'}）抛错（MFU-020）。白屏原因是远程组件自身代码异常；如需在该位置直接显示内置错误卡片并提供重试，可传入 renderErrorComponent: true。原始错误：`,
+        err,
+      )
+      return undefined
     }
-    return undefined
+    error.value = err
+    return false
   }
-  return { onErrorCaptured, error, epoch, retry, view: renderErrorComponent }
+  return { onErrorCaptured, error, epoch, retry, view }
 }
 
 /** consumerApp 协议实现：globalComponents 注册 + pageProviders 捕获（runtime 经此交付） */
@@ -305,7 +315,7 @@ function sessionComponent(
   inner: Component, name: string | undefined, initialApp: App | undefined,
   initialSession: string | undefined, load: (app: App | undefined) => Promise<Component>,
   spec: string, loadingComponent?: Component, errorComponent?: Component,
-  renderErrorComponent?: Component,
+  renderErrorComponent?: Component | boolean,
 ): Component {
   return defineComponent({
     name, inheritAttrs: false,
@@ -359,8 +369,11 @@ function sessionComponent(
       onUnmounted(() => { disposed = true; generation++ })
       const ErrorView = createRecoverableErrorPlaceholder(() => load(app), spec, errorComponent)
       return () => {
-        // 接管态：远程子树渲染错误已由本边界消费，渲染消费方提供的占位（error/retry）
+        // 接管态：远程子树渲染错误已由本边界消费，渲染内置错误卡片（true）或消费方自定义占位
         if (boundary.view && boundary.error.value !== undefined) {
+          if (boundary.view === true) {
+            return h(RemoteErrorPlaceholder, { error: boundary.error.value, retry: boundary.retry, phase: 'render' } as never)
+          }
           return h(boundary.view, { error: boundary.error.value, retry: boundary.retry } as never)
         }
         const c = current.value
@@ -475,8 +488,8 @@ export interface HostPagesOptions extends HostPagesCoreOptions {
   loadingComponent?: Component
   /** 错误占位（缺省 = 内置错误占位：错误码+根因+修法+重试加载/刷新页面重试；自定义时完全接管） */
   errorComponent?: Component
-  /** 远程页面子树渲染错误占位（可选接管：提供后本边界消费渲染错误并展示 error/retry；缺省仅观测上报） */
-  renderErrorComponent?: Component
+  /** 远程页面子树渲染错误占位（传入 true 使用内置错误卡片，或传自定义组件；缺省仅观测上报） */
+  renderErrorComponent?: Component | boolean
   /** 骨架屏延迟 ms（默认 200，防闪） */
   delay?: number
 }

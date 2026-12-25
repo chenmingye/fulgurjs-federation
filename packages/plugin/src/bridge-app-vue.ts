@@ -230,6 +230,13 @@ function createVueAppContract<P extends object>(
             if (!active()) { instance.connection?.dispose(); instance.cleanupPending?.(); return }
             attach(el, result.app, instance)
             instance.cleanupPending = undefined
+            // 子应用路由已就绪但当前路径无任何匹配路由时输出明确中文提示，帮助快速定位路由 404 白屏
+            const cur = result.router.currentRoute?.value as { fullPath?: string; matched?: unknown[] } | undefined
+            if (Array.isArray(cur?.matched) && cur.matched.length === 0) {
+              console.warn(
+                `[fulgurjs 白屏提示] Vue 桥接子应用已挂载，但当前子路由 "${cur.fullPath ?? '/'}" 未匹配到任何路由记录（matched 为空），页面可能显示白屏。请检查宿主 routing.basePath 与子应用路由表配置。`,
+              )
+            }
           } else {
             attach(el, result as VueApp, instance)
           }

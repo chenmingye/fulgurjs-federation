@@ -90,11 +90,10 @@ const BridgeErrorPlaceholder = /*#__PURE__*/ defineComponent({
       window.location.reload()
     }
     return () => {
-      const { code, title, message, hint } = bridgeErrorViewCopy(props.error, Boolean(props.retry))
+      const { code, title, summary, message, hint } = bridgeErrorViewCopy(props.error, Boolean(props.retry))
       return h('div', { style: ERROR_STYLE, 'data-fulgurjs-error': code }, [
         h('p', { style: 'margin:0 0 4px;font-weight:600' }, title),
-        h('p', { style: 'margin:0 0 8px;word-break:break-all' }, message),
-        h('p', { style: 'margin:0 0 10px' }, hint),
+        h('p', { style: 'margin:0 0 10px' }, summary),
         h('div', { style: 'margin:0' }, [
           props.retry
             ? h('button', {
@@ -106,6 +105,11 @@ const BridgeErrorPlaceholder = /*#__PURE__*/ defineComponent({
             key: 'reload', style: SECONDARY_BUTTON_STYLE, type: 'button', 'data-fulgurjs-reload': '',
             onClick: reloadPage,
           }, '刷新页面重试'),
+        ]),
+        h('details', { style: 'margin:10px 0 0;padding-top:8px;border-top:1px solid #fbc4c4;font-size:12px' }, [
+          h('summary', { style: 'cursor:pointer;font-weight:500' }, '展开技术详情与排障步骤'),
+          h('p', { style: 'margin:6px 0;white-space:pre-wrap;word-break:break-all' }, message),
+          h('p', { style: 'margin:0' }, hint),
         ]),
       ])
     }

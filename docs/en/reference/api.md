@@ -105,6 +105,8 @@ export default {
 | `window.__FULGURJS_INFO__` | `{ remotes: { [name]: { entry, status, lastLoadMs, error, setup } }, errors: Array<{ remote, code, message, time }> }` — `setup` ∈ none/pending/ready/failed; `errors` starts empty and retains up to 50 recent redacted error summaries |
 | `window.__FULGURJS_APP_CONFIG__` | Global config mirror (also the AppContext storage itself) |
 | `window` event `fulgurjs:error` | `CustomEvent<{ remote, error }>`; every remote loading/sharing error emits it |
+| `window.__FULGURJS_DIAGNOSE__()` (dev only) | Logs and returns live bridge container dimensions/status/white-screen hints, share scope table and recent errors; zero bytes in production builds |
+| `/@fulgurjs-inspect` (dev only) | Built-in Vite dev server diagnostic page (`?format=json` returns JSON) that probes configured `remotes`, shows `exposes`/`shared` config and reads live host runtime state |
 
 <a id="context"></a>
 

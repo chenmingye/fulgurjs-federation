@@ -47,7 +47,8 @@ afterEach(() => {
 })
 
 describe('P01：默认观测（不吞错、不注入占位）', () => {
-  it('同步 setup 抛错被业务 errorHandler 接管：区域空白但 fulgurjs:error 上报 MFU-020，cause===原始异常，错误仍到达业务 handler', async () => {
+  it('同步 setup 抛错被业务 errorHandler 接管：区域空白但 fulgurjs:error 上报 MFU-020，cause===原始异常，错误仍到达业务 handler，且控制台打印明确诊断', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { events, off } = listenErrors()
     const original = new Error('业务表单初始化崩溃')
     const BadForm = defineComponent({ setup: () => { throw original } })
@@ -62,6 +63,8 @@ describe('P01：默认观测（不吞错、不注入占位）', () => {
     expect(seen[0].error.details).toMatchObject({ remote: 'r-bad', module: 'Form', phase: 'render' })
     // 默认不注入占位：区域保持空白（插件不吞错、不强判空 DOM）
     expect(el.querySelector('[data-fulgurjs-error]')).toBeNull()
+    // 控制台给出明确中文白屏归因提示
+    expect(errSpy.mock.calls.some((args) => String(args[0]).includes('MFU-020') && String(args[0]).includes('renderErrorComponent: true'))).toBe(true)
     off()
   })
 
@@ -146,5 +149,38 @@ describe('P01：renderErrorComponent 接线（接管展示与恢复）', () => {
     expect(setupRuns).toBe(2)
     expect(el.textContent).toContain('form recovered')
     expect(el.querySelector('[data-boundary-error]')).toBeNull()
+  })
+
+  it('renderErrorComponent: true 一键启用内置渲染错误卡片（含折叠技术详情与重试恢复）', async () => {
+    const shouldFail = ref(true)
+    let setupRuns = 0
+    const Flaky = defineComponent({
+      setup() {
+        setupRuns += 1
+        if (shouldFail.value) throw new Error('内部渲染异常测试')
+        return () => h('p', 'builtin recovered')
+      },
+    })
+    const RC = createRemoteComponent(async () => ({ default: Flaky }) as never)('r-builtin/Card', {
+      retries: 0,
+      renderErrorComponent: true,
+    })
+    const { el, handler } = await mountWithHandler(RC)
+    expect(handler).not.toHaveBeenCalled()
+    const card = el.querySelector('[data-fulgurjs-error="MFU-020"]')
+    expect(card).toBeTruthy()
+    expect(card?.textContent).toContain('远程组件渲染出错（错误码 MFU-020）')
+    expect(card?.querySelector('details > summary')?.textContent).toContain('展开技术详情与排障步骤')
+    expect(card?.querySelector('details')?.textContent).toContain('内部渲染异常测试')
+
+    shouldFail.value = false
+    const retryBtn = card?.querySelector('[data-fulgurjs-retry]') as HTMLButtonElement
+    expect(retryBtn).toBeTruthy()
+    retryBtn.click()
+    await new Promise((r) => setTimeout(r, 0))
+    await nextTick()
+    expect(setupRuns).toBe(2)
+    expect(el.textContent).toContain('builtin recovered')
+    expect(el.querySelector('[data-fulgurjs-error]')).toBeNull()
   })
 })

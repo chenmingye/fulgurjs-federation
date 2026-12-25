@@ -35,6 +35,7 @@ import { ErrorCodes, diagnosticMessage } from './runtime/errors'
 import {
   cleanCompName,
   createHostPagesCore,
+  describeRemoteError,
   noRenderableExportError,
   readSessionKey,
   remoteNameOf,
@@ -69,8 +70,10 @@ const ERROR_STYLE: Record<string, string> = {
   boxSizing: 'border-box',
 }
 const TITLE_STYLE = { margin: '0 0 4px', fontWeight: 600 } as const
-const MESSAGE_STYLE = { margin: '0 0 8px', wordBreak: 'break-all' } as const
-const FIX_STYLE = { margin: '0 0 8px' } as const
+const SUMMARY_STYLE = { margin: '0 0 10px' } as const
+const DETAILS_STYLE = { margin: '10px 0 0', paddingTop: '8px', borderTop: '1px solid #fbc4c4', fontSize: '12px' } as const
+const MESSAGE_STYLE = { margin: '6px 0', whiteSpace: 'pre-wrap', wordBreak: 'break-all' } as const
+const FIX_STYLE = { margin: '0 0 6px' } as const
 const BUTTON_STYLE = {
   padding: '4px 14px', marginRight: '8px', border: '1px solid #c45656',
   borderRadius: '4px', background: '#c45656', color: '#fff',
@@ -87,30 +90,28 @@ const DefaultErrorView = function FulgurjsRemoteError({ error, retry, phase }: {
   retry: () => void
   phase: 'load' | 'render'
 }): ReactNode {
-  const err = error as (Error & { code?: string }) | undefined
-  const code = err?.code ?? 'UNKNOWN'
-  const message = diagnosticMessage(err ?? error ?? 'unknown error')
+  const { code, title, summary, message, guide, recoverHint } = describeRemoteError(error, phase)
   return createElement('div', { style: ERROR_STYLE, 'data-fulgurjs-error': code }, [
-    createElement('p', { key: 't', style: TITLE_STYLE },
-      phase === 'load' ? `远程组件加载失败（错误码 ${code}）` : `远程组件渲染出错（错误码 ${code}）`),
-    createElement('p', { key: 'm', style: MESSAGE_STYLE }, message),
-    createElement('p', { key: 'f', style: FIX_STYLE }, phase === 'render'
-      ? '修法：查看浏览器 console 中的组件调用栈定位远程组件内部的渲染异常（错误抛自远程代码本身，与网络加载无关）。'
-      : '修法：① 核对 spec 的「远程名/expose 名」与远程应用 exposes 是否一致（MFU-006/008）；② 核对 remotes 地址端口与远程服务可达性（MFU-001）；③ 查看 window 的 fulgurjs:error 事件与 console 同源错误定位根因。'),
-    phase === 'load'
-      ? createElement('p', { key: 'recover', style: FIX_STYLE },
-          '「重试加载」在当前页面重建加载；若浏览器已缓存失败的模块（如远程静态子依赖曾加载失败），请用「刷新页面重试」——它会整页刷新（保留当前地址），未保存的页面状态会丢失。')
-      : null,
-    createElement('button', { key: 'r', onClick: retry, type: 'button', style: BUTTON_STYLE, 'data-fulgurjs-retry': '' }, '重试加载'),
-    phase === 'load'
-      ? createElement('button', {
-          key: 'rl',
-          type: 'button',
-          style: SECONDARY_BUTTON_STYLE,
-          'data-fulgurjs-reload': '',
-          onClick: () => window.location.reload(),
-        }, '刷新页面重试')
-      : null,
+    createElement('p', { key: 't', style: TITLE_STYLE }, title),
+    createElement('p', { key: 's', style: SUMMARY_STYLE }, summary),
+    createElement('div', { key: 'a' }, [
+      createElement('button', { key: 'r', onClick: retry, type: 'button', style: BUTTON_STYLE, 'data-fulgurjs-retry': '' }, '重试加载'),
+      phase === 'load'
+        ? createElement('button', {
+            key: 'rl',
+            type: 'button',
+            style: SECONDARY_BUTTON_STYLE,
+            'data-fulgurjs-reload': '',
+            onClick: () => window.location.reload(),
+          }, '刷新页面重试')
+        : null,
+    ]),
+    createElement('details', { key: 'd', style: DETAILS_STYLE }, [
+      createElement('summary', { key: 'ds', style: { cursor: 'pointer', fontWeight: 500 } }, '展开技术详情与排障步骤'),
+      createElement('p', { key: 'm', style: MESSAGE_STYLE }, message),
+      createElement('p', { key: 'f', style: FIX_STYLE }, guide),
+      phase === 'load' ? createElement('p', { key: 'recover', style: { margin: 0 } }, recoverHint) : null,
+    ]),
   ])
 }
 

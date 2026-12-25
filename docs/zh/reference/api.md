@@ -105,6 +105,8 @@ export default {
 | `window.__FULGURJS_INFO__` | `{ remotes: { [名]: { entry, status, lastLoadMs, error, setup } }, errors: Array<{ remote, code, message, time }> }`——`setup` ∈ none/pending/ready/failed；`errors` 初始为空数组，记录最近 50 条脱敏错误摘要 |
 | `window.__FULGURJS_APP_CONFIG__` | 全局配置镜像（同时是 AppContext 存储本体） |
 | `window` 事件 `fulgurjs:error` | `CustomEvent<{ remote, error }>`，所有远程加载/共享错误都会发出 |
+| `window.__FULGURJS_DIAGNOSE__()`（仅开发态） | 打印并返回当前页面桥接容器尺寸/状态/白屏嫌疑、共享依赖版本表与最近错误；生产构建零字节引入 |
+| `/@fulgurjs-inspect`（仅开发态） | Vite dev server 内置诊断面板（`?format=json` 输出 JSON），实时探测各 `remotes` 连通性并展示 `exposes`/`shared` 配置与主页面运行态 |
 
 <a id="context"></a>
 
