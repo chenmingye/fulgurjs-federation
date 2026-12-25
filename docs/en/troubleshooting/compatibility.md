@@ -14,7 +14,7 @@
 | react-router-dom | 6.11 – 7.x | Used only by URL sync; **the host supports the data router only** (`createBrowserRouter`/`createHashRouter` + `RouterProvider`); declarative mode (BrowserRouter) is not supported; ≥ 6.11 (`createMemoryRouter`) |
 | Browser baseline | Chrome 108+ | Needs the corresponding ESM, dynamic import, and top-level await support |
 | Build target | A real browser target supporting TLA, usually es2022 | Omitted target becomes es2022; incompatible explicit targets may produce diagnostics or bundler errors. target does not polyfill business dependencies or establish browser acceptance |
-| Platform scope | macOS and Linux (CI) tested | The template launcher has Windows fallback paths but they are unverified |
+| Platform scope | macOS, Linux (full CI), and Windows (lightweight CI) | Windows CI verifies build, gates, CLI, and core unit tests; the template launcher's Windows fallback paths are not yet browser-tested |
 
 ### Node × Vite support matrix and CI coverage
 

@@ -14,7 +14,7 @@
 | react-router-dom | 6.11 – 7.x | 仅 URL 同步使用；**宿主仅支持 data router**（`createBrowserRouter`/`createHashRouter` + `RouterProvider`），declarative 模式（BrowserRouter）不支持；≥ 6.11（`createMemoryRouter`） |
 | 浏览器基线 | Chrome 108+ | 需要相应 ESM、动态导入、顶层 await 支持 |
 | 构建目标 | 支持 TLA 的实际浏览器目标，通常 es2022 | 省略时插件设置 es2022；不兼容的显式目标可能收到提示或被打包器拒绝。target 不会替业务依赖补 polyfill，也不代表完成浏览器兼容验收 |
-| 平台口径 | macOS 与 Linux（CI）实测 | 模板启动器含 Windows 兜底路径但未经验证 |
+| 平台口径 | macOS、Linux（CI 全量）与 Windows（CI 轻量校验） | Windows CI 覆盖构建、门禁、CLI 与核心单测；模板交互启动器的 Windows 兜底路径尚未做完整浏览器实测 |
 
 ### Node × Vite 支持组合与持续验证
 

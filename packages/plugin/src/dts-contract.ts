@@ -586,7 +586,7 @@ function createContractBoundary(project, ambientSources = {}) {
 export function createContractBoundary(project: ReturnType<typeof createContractProjection>, ambientSources: Record<string, { original: string; text: string }> = {}): {
   read: (file: string, text: string | undefined, probe?: boolean) => string | undefined
   errors: Set<string>
-  validateProgram: (sources: Array<{ fileName: string; text?: string }>) => void
+  validateProgram: (sources: readonly { fileName: string; text?: string }[]) => void
   reject: (file: string, reason: string) => undefined
 } {
   return new Function('project', 'ambientSources', `${genContractBoundary()}; return createContractBoundary(project, ambientSources);`)(project, ambientSources)

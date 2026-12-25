@@ -102,7 +102,7 @@ export default {
 | 出口 | 内容 |
 |---|---|
 | `window.__FULGURJS_SCOPE__` | share scope 实时协商结果（键 → 版本 → `{ get, from, loaded }`） |
-| `window.__FULGURJS_INFO__` | `{ remotes: { [名]: { entry, status, lastLoadMs, error, setup } }, errors: [] }`——`setup` ∈ none/pending/ready/failed |
+| `window.__FULGURJS_INFO__` | `{ remotes: { [名]: { entry, status, lastLoadMs, error, setup } }, errors: Array<{ remote, code, message, time }> }`——`setup` ∈ none/pending/ready/failed；`errors` 初始为空数组，记录最近 50 条脱敏错误摘要 |
 | `window.__FULGURJS_APP_CONFIG__` | 全局配置镜像（同时是 AppContext 存储本体） |
 | `window` 事件 `fulgurjs:error` | `CustomEvent<{ remote, error }>`，所有远程加载/共享错误都会发出 |
 
@@ -460,7 +460,7 @@ const RemoteVueApp = createReactBridgeApp<P>('vue-remote/bridge', {
 
 | 项 | `createVueBridgeApp`（Vue 宿主） | `createReactBridgeApp`（React 宿主） |
 |---|---|---|
-| 工厂选项 | `loadingComponent?` `errorComponent?`（收到 `error` prop，完全接管） `retries?`（0–10 整数） `timeout?`（正有限 ms） `getContext?` `session?` `sessionStorageKey?` | `fallback?`（pending 占位） `error?`（节点或 `(error, retry) => ReactNode`） `retries?` `timeout?` `getContext?` |
+| 工厂选项 | `loadingComponent?` `errorComponent?`（收到 `error` prop，完全接管） `retries?`（0–10 整数） `timeout?`（正有限 ms） `getContext?` `session?` `sessionStorageKey?` | `fallback?`（pending 占位） `error?`（节点或 `(error, retry) => ReactNode`） `retries?` `timeout?` `getContext?` `session?` `sessionStorageKey?` |
 | 返回组件 props | `appProps: P`（业务数据与实例专属回调）+ `sessionKey?: string \| null`（控制参数）+ `active?: boolean`（默认 `true`，控制失活/激活而不重挂） | 同左，`ComponentType<{ appProps: P; sessionKey?: string \| null; active?: boolean }>` |
 | 泛型 | `createVueBridgeApp<P>(spec, options?)`，P 只约束 `appProps` | 同左 |
 | spec | 完整 `<remote>/<expose>`，与 `remoteComponent` 同一解析规则；无 remotePrefixes/schema/deriveSpec | 同左 |

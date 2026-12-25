@@ -17,7 +17,7 @@
 | `index.ts` | 插件主体：config/resolveId/transform/transformIndexHtml/configureServer/build 钩子编排 |
 | `options.ts` | 配置规范化与前置校验（CFG 三段式报错；shared/requiredVersion 推断；devSharedSelf 角色推断） |
 | `virtual.ts` | 虚拟模块：runtime/init/provides/remote-entry/shared 门面（`virtual:fulgurjs-*`） |
-| `runtime/`（生成源 `runtime-code.gen.ts`） | 浏览器运行时内核（gzip 红线 ≤ 10496B）：loadRemote/loadShare/协商/超时重试熔断/setup 生命周期 |
+| `runtime/`（生成源 `runtime-code.gen.ts`） | 浏览器运行时内核（gzip 硬门禁见 `scripts/check-gzip.mjs`，当前 ≤ 11328B）：loadRemote/loadShare/协商/超时重试熔断/setup 生命周期 |
 | `transform.ts` | 远程页面运行时导入改写为惰性单例代理；dev shared 协商改写（devSharedSelf） |
 | `manifest.ts` / `dts-*.ts` | prod manifest 生成与契约校验；远程类型链：dts-generate（提供方声明闭包，TS API/vue-tsc）、dts-ambient（宿主 ambient+注册表生成）、dts-sync（下载/校验/原子同步/轮询）、dts-serve（dev 端点）、dts-shared（类型协议）、dts-discovery（tsconfig 发现检查）、dts-cli（fulgurjs types）；注册表唯一声明在包内静态 types/registry.d.ts（跨入口共享，经 ./internal/registry.js 引用） |
 | `dev-cors.ts` | devCorsOrigins 归一化（端点与 server.cors 共用来源） |

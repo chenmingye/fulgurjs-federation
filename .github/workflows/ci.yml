@@ -288,3 +288,25 @@ jobs:
         with:
           name: bridge-versions-vite-${{ matrix.vite }}
           path: examples/.run/react-versions/
+
+  # 轻量 Windows 跨平台验证：验证跨平台构建脚本、体积/裁剪/错误码门禁、示例脚本与 Node/CLI/子进程核心单测
+  windows-compat:
+    runs-on: windows-latest
+    needs: test
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install plugin deps (Windows)
+        working-directory: packages/plugin
+        run: npm install --no-audit --no-fund
+      - name: Build + 全部门禁 (Windows)
+        working-directory: packages/plugin
+        run: npm run build
+      - name: Examples catalog & launcher tests (Windows)
+        run: npm run test:examples
+      - name: Core Node/CLI/DTS/Bridge unit tests (Windows)
+        working-directory: packages/plugin
+        run: npx vitest run --dir tests tests/runtime.test.ts tests/options.test.ts tests/cli.test.ts tests/port.test.ts tests/doctor.test.ts tests/doctor-source.test.ts tests/dts-realpath.test.ts tests/dts-input-hash.test.ts tests/dts-input-recorder.test.ts tests/dts-vue-session.test.ts tests/bridge-session-auto-react.test.ts tests/bridge-route-path.test.ts

@@ -18,7 +18,7 @@
 | 主动选择由插件管理独立与嵌入启动 | 可选 defineApplication | [桥接合同](guide/app-bridge.md) |
 | 让完整子应用的内部位置出现在浏览器 URL | 在桥接基础上显式接通 routing，两端都配置 | [URL 同步](guide/url-sync.md) |
 
-宿主/子应用是挂载关系，提供方/消费方是模块关系，允许同一应用兼任两种角色。Vue 应用从 /vue、React 应用从 /react 导入；这不转换组件框架。Vue 常规桥接会话推荐 session getter，React 或需手动管理时用 sessionKey。各指南代码中的业务模块/变量来自真实工程，不是插件自动生成的全局对象。
+宿主/子应用是挂载关系，提供方/消费方是模块关系，允许同一应用兼任两种角色。Vue 应用从 /vue、React 应用从 /react 导入；这不转换组件框架。Vue 与 React 宿主常规桥接会话均推荐 `session` getter，需手动管理时用 `sessionKey`。各指南代码中的业务模块/变量来自真实工程，不是插件自动生成的全局对象。
 
 ## 推荐阅读路径
 

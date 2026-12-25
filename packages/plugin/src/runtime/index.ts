@@ -442,14 +442,18 @@ function createRuntime() {
 
   const getScope = (name: string): ShareScope => (shareScopeMap[name] ??= Object.create(null))
 
+  const recentErrors: Array<{ remote: string; code: string; message: string; time: number }> = []
+
   /**
-   * 远程错误统一通知出口（P03）：onRemoteError hook + fulgurjs:error 窗口事件。
+   * 远程错误统一通知出口（P03）：onRemoteError hook + fulgurjs:error 窗口事件 + __FULGURJS_INFO__.errors 脱敏历史。
    * 同一错误对象全页只报告一次（跨边界去重，见 errors.markRemoteErrorReported）：
    * 一条失败流经多个边界（运行时抛出 → 适配器 UI 占位）不重复刷屏；
    * 每次新尝试的新错误对象各自可见。hook 自身抛错被吞掉且不改变原失败语义。
    */
   function emitError(info: { remote: string; error: FgError }) {
     if (markRemoteErrorReported(info.error)) return
+    if (recentErrors.length >= 50) recentErrors.shift()
+    recentErrors.push({ remote: info.remote, code: info.error?.code ?? 'UNKNOWN', message: diagnosticMessage(info.error), time: Date.now() })
     observe('onRemoteError', info)
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('fulgurjs:error', { detail: info }))
@@ -1230,7 +1234,7 @@ function createRuntime() {
         }
         return out
       },
-      errors: [] as unknown[],
+      errors: recentErrors,
     }
   }
   // setup 状态变化不重挂 debug 对象：remotes getter 每次展开最新 debug（含 setup 字段）

@@ -146,7 +146,7 @@ Both ends side by side:
 
 | Item | `createVueBridgeApp` (Vue host) | `createReactBridgeApp` (React host) |
 |---|---|---|
-| Factory options | `loadingComponent?` `errorComponent?` (receives the `error` prop, takes over completely) `retries?` (integer 0–10) `timeout?` (positive finite ms) `getContext?` `session?` `sessionStorageKey?` | `fallback?` (pending placeholder) `error?` (node or `(error, retry) => ReactNode`) `retries?` `timeout?` `getContext?` |
+| Factory options | `loadingComponent?` `errorComponent?` (receives the `error` prop, takes over completely) `retries?` (integer 0–10) `timeout?` (positive finite ms) `getContext?` `session?` `sessionStorageKey?` | `fallback?` (pending placeholder) `error?` (node or `(error, retry) => ReactNode`) `retries?` `timeout?` `getContext?` `session?` `sessionStorageKey?` |
 | Returned component props | `appProps: P` (business data) + `sessionKey?: string \| null` (control parameter, not mixed into business props) | Same on the left, `ComponentType<{ appProps: P; sessionKey?: string \| null }>` |
 | Generics | `createVueBridgeApp<P>(spec, options?)`; P constrains only `appProps` | Same on the left |
 | spec | Full `<remote>/<expose>`, same resolution rules as `remoteComponent`; no remotePrefixes/schema/deriveSpec | Same on the left |

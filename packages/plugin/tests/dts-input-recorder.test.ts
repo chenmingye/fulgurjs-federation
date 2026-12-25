@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
-import { genTypesInputRecorder } from '../src/dts-input-recorder'
+import { installTypesInputRecorder } from '../src/dts-input-recorder'
 import { validateTypesInputs, type TypesInputSnapshot } from '../src/dts-cache'
 
 const roots: string[] = []
@@ -19,10 +19,11 @@ function recorder(cacheCompilerReads = false) {
   const directoryExists = vi.fn((file: string) => fs.existsSync(file) && fs.statSync(file).isDirectory())
   const ts = { sys: { useCaseSensitiveFileNames: true, fileExists, directoryExists, readFile: (file:string)=>{try{return fs.readFileSync(file,'utf8')}catch{return undefined}} } }
   const req = createRequire(import.meta.url)
-  const inspect = new Function('require', 'ts', 'fs', 'path', 'generationInput', 'req',
-    genTypesInputRecorder() + '\nreturn {snapshot, changed:()=>inputChanged};')(
-    req, ts, fs, path, { traceFile: path.join(root, 'inputs.json'), started: Date.now(), ambientInputs: [], cacheCompilerReads }, req,
-  ) as { snapshot: TypesInputSnapshot; changed(): boolean }
+  const inspect = installTypesInputRecorder({
+    ts,
+    req,
+    generationInput: { traceFile: path.join(root, 'inputs.json'), started: Date.now(), ambientInputs: [], cacheCompilerReads },
+  })
   return { root, sys: ts.sys, fileExists, directoryExists, inspect }
 }
 

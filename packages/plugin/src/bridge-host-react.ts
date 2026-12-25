@@ -24,6 +24,7 @@ import {
 } from 'react'
 import type { AppContext } from './context'
 import { provideAppContext } from './context'
+import { evaluateAutomaticSession, type BridgeSessionIdentity } from './bridge-session-auto-core'
 import {
   assertBridgeContract,
   assertBridgeOptions,
@@ -61,6 +62,13 @@ export interface ReactBridgeAppOptions {
   timeout?: number
   /** 无副作用的同步 getter：首次、重试及换会话的实际加载前返回本次所需上下文快照 */
   getContext?: () => Partial<AppContext> & Record<string, unknown>
+  /**
+   * 自动会话：同步返回非敏感用户标识；null=已退出，undefined=用户资料恢复中。
+   * 同身份刷新/token 轮换不换代，换身份自动重挂。不要再传 sessionKey prop 或在上下文里手填代次。
+   */
+  session?: () => BridgeSessionIdentity
+  /** 自动会话命名空间；同一宿主的多个远程应使用同一键，默认 fulgurjs-bridge-session。 */
+  sessionStorageKey?: string
 }
 
 type BridgeStatus = 'idle' | 'pending' | 'ready' | 'error'
@@ -122,6 +130,13 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
   ): ComponentType<{ appProps?: FgResolvedBridgeProps<P, S>; sessionKey?: string | null; routing?: BridgeHostRouting; active?: boolean }> {
     type ResolvedProps = FgResolvedBridgeProps<P, S>
     assertBridgeOptions(`createReactBridgeApp("${spec}")`, options)
+    if (options.session !== undefined && typeof options.session !== 'function') {
+      throw new TypeError('createReactBridgeApp 的 session 必须是同步身份 getter，例如 session: () => auth.userId；已退出返回 null，身份恢复中返回 undefined。')
+    }
+    if (options.sessionStorageKey !== undefined && (!options.session || typeof options.sessionStorageKey !== 'string' || !options.sessionStorageKey.trim())) {
+      throw new TypeError('sessionStorageKey 必须是非空字符串，并与 session 身份 getter 一起配置；同一宿主的远程使用相同键。')
+    }
+    const managedNamespace = options.sessionStorageKey ?? 'fulgurjs-bridge-session'
     const displayName = 'FulgurjsBridge_' + spec.replace(/[^A-Za-z0-9_-]/g, '_')
 
     function BridgeHost(props: { appProps?: ResolvedProps; sessionKey?: string | null; routing?: BridgeHostRouting; active?: boolean }): ReactNode {
@@ -140,9 +155,15 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
       const channelRef = useRef<RoutingChannel | undefined>(undefined)
       const abortRef = useRef<AbortController | undefined>(undefined)
       const activationRef = useRef<BridgeActivationController | undefined>(undefined)
-      // 最新 props 引用（挂载快照读这里；appProps 引用变化不进 effect 依赖 → 不重挂）
-      const latest = useRef(props)
-      latest.current = props
+      // 自动会话求值（框架无关纯函数，StrictMode 双渲染幂等）：冲突优先拦截，不修改既有存储。
+      const sessionConflict = Boolean(options.session && props.sessionKey !== undefined)
+      const autoSession = options.session && !sessionConflict ? evaluateAutomaticSession(options.session, managedNamespace) : undefined
+      const effectiveSessionKey = options.session ? (autoSession?.sessionKey ?? null) : props.sessionKey
+      const autoSessionError = autoSession?.error
+      const autoSessionErrorKey = autoSessionError !== undefined ? diagnosticMessage(autoSessionError) : ''
+      // 最新 props 与自动会话快照（挂载快照读这里；appProps 引用变化不进 effect 依赖 → 不重挂）
+      const latest = useRef({ props, effectiveSessionKey, sessionConflict, autoSessionError })
+      latest.current = { props, effectiveSessionKey, sessionConflict, autoSessionError }
 
       useEffect(() => {
         const on = props.active !== false
@@ -172,9 +193,20 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
         }
         const run = async (): Promise<void> => {
           if (!el) return
-          const sk = latest.current.sessionKey
+          const snap = latest.current
           setStatus('pending')
           setError(undefined)
+          if (snap.sessionConflict) {
+            setError(bridgeHostError('getContext', spec, new Error('session 自动管理与 sessionKey prop 不能同时设置；保留 session 身份 getter，移除手工代次绑定。')))
+            setStatus('error')
+            return
+          }
+          if (snap.autoSessionError !== undefined) {
+            setError(bridgeHostError('getContext', spec, snap.autoSessionError))
+            setStatus('error')
+            return
+          }
+          const sk = snap.effectiveSessionKey
           if (sk === null) {
             // 登出态：保持空容器，不再 getContext/provide/loadRemote/自动重试（§4.3）
             setStatus('idle')
@@ -190,7 +222,7 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
               acquiredRef.current = controlled
             }
             // 1) 会话/上下文校验；确认换代后清理旧上下文，再由桥接层写入快照（§4.3）
-            const resolution = resolveBridgeContext(spec, controlled, options.getContext)
+            const resolution = resolveBridgeContext(spec, controlled, options.getContext, Boolean(options.session))
             if (resolution.provide) provideAppContext(resolution.provide)
             // 2) loadRemote 取契约（retries/timeout 透传现行语义；迟到结果按代次丢弃）
             const load = loadRemote(spec, { retries: options.retries })
@@ -200,7 +232,7 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
             contractRef.current = contract
             // 3) 挂载（首次根提交语义由契约实现保证；appProps 挂载时浅拷贝快照）
             abortRef.current = new AbortController()
-            const isActive = latest.current.active !== false
+            const isActive = latest.current.props.active !== false
             activationRef.current = createBridgeActivation(isActive)
             const reportUnmountError = (e: unknown): void => {
               // MFU-016（phase: unmount，单点包装，5.5.0）：已是插件诊断的错误原样保留，
@@ -224,7 +256,7 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
               lifecycle: activationRef.current,
               [REACT_HOST_UNMOUNT_KEY]: { onUnmountError: reportUnmountError },
             }
-            const routing = latest.current.routing
+            const routing = latest.current.props.routing
             if (routing) {
               // URL 同步（§4.1）：协议校验 → 建通道（前缀登记冲突 MFU-030；通道构造读取
               // navigation 的最新位置，不用渲染期旧快照）→ 通道随第三参数交给子应用
@@ -242,7 +274,7 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
             // mount 边界单点包装（5.5.0）：子应用契约原样抛出的原始错误 → MFU-016（真实
             // spec + phase + cause）；其余校验/加载错误已是 FgError 诊断，保持原语义
             try {
-              await contract.mount(el, { ...(latest.current.appProps ?? {}) }, mountOptions)
+              await contract.mount(el, { ...(latest.current.props.appProps ?? {}) }, mountOptions)
             } catch (mountError) {
               throw bridgeHostError('mount', spec, mountError)
             }
@@ -276,11 +308,11 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
             }
           }
         }
-        // sessionKey 变化（换账号/登出/重登）、attempt（重试）与 routing 绑定键变化
+        // 会话代次变化（换账号/登出/重登）、自动会话异常状态变化、attempt（重试）与 routing 绑定键变化
         // （启用/关闭/换前缀/换端口）都重走加载生命周期；同会话重渲染或只换 appProps
         // 引用不重挂（§4.3）。routing 引用重建但键相同 → 不重挂、不重复订阅。
         // eslint-disable-next-line react-hooks/exhaustive-deps
-      }, [props.sessionKey, attempt, bridgeRoutingKey(latest.current.routing)])
+      }, [effectiveSessionKey, sessionConflict, autoSessionErrorKey, attempt, bridgeRoutingKey(props.routing)])
 
       const retry = (): void => setAttempt((a) => a + 1)
 

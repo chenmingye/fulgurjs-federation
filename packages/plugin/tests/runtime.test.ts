@@ -712,18 +712,42 @@ it('分批注册运行时扩展只初始化一次，观察回调按顺序且各�
   }
 })
 
-it('window.__FULGURJS_INFO__ 保留 remotes getter 与初始空 errors 数组', async () => {
+it('window.__FULGURJS_INFO__ 保留 remotes getter 与初始空 errors 数组，并记录有上限的脱敏错误历史', async () => {
   const prevWindow = (globalThis as any).window
-  const fakeWindow: Record<string, unknown> = {}
+  const fakeWindow: Record<string, unknown> = { dispatchEvent: () => true }
   ;(globalThis as any).window = fakeWindow
   try {
     const rt = await fresh()
-    const info = fakeWindow.__FULGURJS_INFO__ as { remotes: Record<string, unknown>; errors: unknown[] }
+    const info = fakeWindow.__FULGURJS_INFO__ as {
+      remotes: Record<string, unknown>
+      errors: Array<{ remote: string; code: string; message: string; time: number }>
+    }
     expect(info).toBeDefined()
     expect(Array.isArray(info.errors)).toBe(true)
     expect(info.errors).toEqual([])
     rt.registerRemote({ name: 'debugRemote', entry: 'https://example.test/remoteEntry.js?token=secret' })
     expect(info.remotes.debugRemote).toMatchObject({ entry: 'https://example.test/remoteEntry.js', status: 'idle' })
+
+    const err1 = new Error('load failed https://u:pass@example.test/a.js?token=abc') as Error & { code?: string }
+    err1.code = 'MFU-001'
+    rt.runtime.reportRemoteError({ remote: 'debugRemote', error: err1 })
+    // 同一错误对象全页去重，不重复写入
+    rt.runtime.reportRemoteError({ remote: 'debugRemote', error: err1 })
+    expect(info.errors).toHaveLength(1)
+    expect(info.errors[0]).toMatchObject({ remote: 'debugRemote', code: 'MFU-001' })
+    expect(info.errors[0].message).not.toContain('pass')
+    expect(info.errors[0].message).not.toContain('token=abc')
+    expect(typeof info.errors[0].time).toBe('number')
+
+    // 上限 50 条，防止长时间运行内存无界增长
+    for (let i = 0; i < 60; i++) {
+      const e = new Error(`err-${i}`) as Error & { code?: string }
+      e.code = 'MFU-001'
+      rt.runtime.reportRemoteError({ remote: `r${i}`, error: e })
+    }
+    expect(info.errors).toHaveLength(50)
+    expect(info.errors[0].remote).toBe('r10')
+    expect(info.errors[49].remote).toBe('r59')
   } finally {
     if (prevWindow === undefined) delete (globalThis as any).window
     else (globalThis as any).window = prevWindow

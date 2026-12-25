@@ -102,7 +102,7 @@ export default {
 | Outlet | Content |
 |---|---|
 | `window.__FULGURJS_SCOPE__` | Live share scope negotiation results (key → version → `{ get, from, loaded }`) |
-| `window.__FULGURJS_INFO__` | `{ remotes: { [name]: { entry, status, lastLoadMs, error, setup } }, errors: [] }` — `setup` ∈ none/pending/ready/failed |
+| `window.__FULGURJS_INFO__` | `{ remotes: { [name]: { entry, status, lastLoadMs, error, setup } }, errors: Array<{ remote, code, message, time }> }` — `setup` ∈ none/pending/ready/failed; `errors` starts empty and retains up to 50 recent redacted error summaries |
 | `window.__FULGURJS_APP_CONFIG__` | Global config mirror (also the AppContext storage itself) |
 | `window` event `fulgurjs:error` | `CustomEvent<{ remote, error }>`; every remote loading/sharing error emits it |
 
@@ -464,7 +464,7 @@ const RemoteVueApp = createReactBridgeApp<P>('vue-remote/bridge', {
 
 | Item | `createVueBridgeApp` (Vue host) | `createReactBridgeApp` (React host) |
 |---|---|---|
-| Factory options | `loadingComponent?` `errorComponent?` (receives the `error` prop, takes over completely) `retries?` (integer 0–10) `timeout?` (positive finite ms) `getContext?` | `fallback?` (pending placeholder) `error?` (node or `(error, retry) => ReactNode`) `retries?` `timeout?` `getContext?` |
+| Factory options | `loadingComponent?` `errorComponent?` (receives the `error` prop, takes over completely) `retries?` (integer 0–10) `timeout?` (positive finite ms) `getContext?` `session?` `sessionStorageKey?` | `fallback?` (pending placeholder) `error?` (node or `(error, retry) => ReactNode`) `retries?` `timeout?` `getContext?` `session?` `sessionStorageKey?` |
 | Returned component props | `appProps: P` (business data & per-instance callbacks) + `sessionKey?: string \| null` (control parameter) + `active?: boolean` (default `true`, toggles active/inactive without remounting) | Same on the left, `ComponentType<{ appProps: P; sessionKey?: string \| null; active?: boolean }>` |
 | Generics | `createVueBridgeApp<P>(spec, options?)`; P constrains only `appProps` | Same on the left |
 | spec | Full `<remote>/<expose>`, same resolution rules as `remoteComponent`; no remotePrefixes/schema/deriveSpec | Same on the left |

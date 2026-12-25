@@ -18,7 +18,7 @@ import { typeInputBytes } from './dts-input-hash'
 import type { VueCompilerSession } from './dts-vue-session'
 import path from 'node:path'
 import { formatDeclarationDiagnostics } from './dts-diagnostics'
-import { genVueDeclarationProgram } from './dts-vue-program'
+import { resolveVueProgramWorker } from './dts-vue-program'
 import { createContractProjection, createContractBoundary } from './dts-contract'
 import { selectContractEnvironment } from './dts-contract-environment'
 import crypto from 'node:crypto'
@@ -534,7 +534,7 @@ async function generateTypesBundleOnce(input: DtsGenerateInput): Promise<DtsGene
       /** 运行一次 vue-tsc；extraNodeArgs 为 node 与脚本间的 V8 参数（提堆重试用） */
       const attempt = (extraNodeArgs: string[]): Promise<{ err: import('node:child_process').ExecFileException | null; stdout: string; stderr: string }> => {
         if (input.vueCompiler && traceFile) {
-          const request = { root, script: genVueDeclarationProgram(), args: [tmpCfg,programInputFile], nodeArgs: extraNodeArgs, timeout: timeoutFor(extraNodeArgs.length > 0), signal }
+          const request = { root, mode: 'program' as const, args: [tmpCfg, programInputFile], nodeArgs: extraNodeArgs, timeout: timeoutFor(extraNodeArgs.length > 0), signal }
           return input.vueCompiler.run(request).then(result => {
             if (result.err?.code !== 'FG_COMPILER_TOOL_CHANGED') return result
             diagnostics.push('检测到编译工具代码变化，已重建隔离编译进程后重新检查。')
@@ -549,7 +549,7 @@ async function generateTypesBundleOnce(input: DtsGenerateInput): Promise<DtsGene
           const child = execFile(
             process.execPath,
             [...extraNodeArgs, ...(scopedVueProgram
-              ? ['--eval', genVueDeclarationProgram(), tmpCfg, programInputFile]
+              ? [resolveVueProgramWorker(), tmpCfg, programInputFile]
               : [binPath, '-p', tmpCfg, '--noErrorTruncation', '--pretty', 'false'])],
             { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: timeoutFor(extraNodeArgs.length > 0) },
             (err, stdout, stderr) => {

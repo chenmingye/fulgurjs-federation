@@ -18,7 +18,7 @@
 | Choose plugin-managed standalone/embedded startup | Optional defineApplication | [Bridge contract](guide/app-bridge.md) |
 | Show a full child's internal location in the browser URL | Add explicit routing on both ends of a bridge | [URL sync](guide/url-sync.md) |
 
-Host/child describe mounting; provider/consumer describe module loading, and one app can hold both roles. Vue uses /vue and React uses /react; these entries do not convert component frameworks. Normal Vue bridge sessions should use a session getter; React or manually controlled sessions use sessionKey. Business modules/variables in examples come from the real project, not automatic plugin globals.
+Host/child describe mounting; provider/consumer describe module loading, and one app can hold both roles. Vue uses /vue and React uses /react; these entries do not convert component frameworks. Both Vue and React bridge hosts support the `session` getter for automatic sessions; manually controlled sessions use `sessionKey`. Business modules/variables in examples come from the real project, not automatic plugin globals.
 
 ## Recommended reading paths
 

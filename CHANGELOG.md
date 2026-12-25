@@ -1,5 +1,13 @@
 # 当前发布说明
 
+## 6.17.3
+
+- **React 宿主自动会话能力对齐 Vue**：`createReactBridgeApp` 新增 `session`（同步返回非敏感用户标识 getter）与 `sessionStorageKey` 选项，与 Vue 宿主共用框架无关核心（`bridge-session-auto-core`）及同一页面镜像/`sessionStorage` 命名空间；支持同身份刷新与 token 轮换不重挂、换号自动卸载重挂、登出清空自有上下文、`undefined` 恢复期保留记录、React StrictMode 幂等，且 `/react` 入口继续保持零 Vue 依赖（`bridge-host-react.js` gzip 3141B ≤ 4096B）。
+- **控制台错误调试口 `window.__FULGURJS_INFO__.errors` 补实**：运行时在错误去重后自动写入脱敏摘要 `{ remote, code, message, time }`，最多保留最近 50 条（防长时间运行内存增长），URL 凭据与 query 自动脱敏；`runtime.js` gzip 保持 `11257B ≤ 11328B` 硬门禁内。
+- **Vue 类型编译子进程正式 TypeScript 化**：将 `dts-vue-program.ts`、`dts-vue-session.ts`、`dts-input-recorder.ts` 中通过 `String.raw` 拼接的子进程脚本重构为正式 TS 模块，独立打包为 `dist/dts-vue-program-worker.cjs`，完整享受静态类型检查与可调试性，并保持 `vue-tsc` 1.x/2.x/3.x、公开合同投影、缓存复用与超时/取消语义不变。
+- **发包瘦身与跨平台构建/CI**：不再为未声明 `require` 出口的 10 个内部桥接模块生成冗余 `.cjs`/`.d.cts`，并将内部维护者文档移出 npm 包（tgz 净减约 59KB / 22 个文件）；以跨平台 Node 脚本 `scripts/sync-package-docs.mjs` 替代构建命令中的 Unix `cp`/`rm`/`mkdir`；CI 新增轻量 `windows-compat` 任务持续验证 Windows 构建、门禁、CLI 与核心单测。
+- **文档修正与五套模板同步**：修正 `docs/README.md` 与 `docs/maintainers/architecture.md` 过期数字，同步中英文指南与 API/兼容性文档，并将全部 5 套正式模板共 12 个子应用依赖同步至 `6.17.3`。
+
 ## 6.17.2
 
 - **五套正式模板自动版本同步与永久发版门禁**：新增 `packages/plugin/scripts/sync-template-versions.mjs`（自动同步五套正式模板全部 12 个子应用 `@fulgurjs/federation` 依赖至当前发布版本）与 `packages/plugin/scripts/check-template-versions.mjs`（纳入 `packages/plugin` 的 `build` 与 CI 发布门禁，拒绝旧版本残留、子应用遗漏、`file:`/`link:`/`workspace:`/本地路径依赖、源模板与包内模板漂移及自指锁文件）。
