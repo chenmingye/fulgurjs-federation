@@ -34,6 +34,8 @@ const renderTick = ref(0)
 const eventLog = ref<string[]>([])
 const bridgeKey = ref(0)
 const mountedCount = ref(0)
+// 真实实例身份：仅在真实 onReady 挂载时登记新 UUID；缓存激活不触发 onReady 则保持原身份。
+const instanceId = ref('')
 
 function log(msg: string): void {
   eventLog.value = [...eventLog.value, msg].slice(-20)
@@ -41,6 +43,7 @@ function log(msg: string): void {
 
 function handleReady(): void {
   mountedCount.value++
+  instanceId.value = crypto.randomUUID()
   log(`onReady#${mountedCount.value}@${sessionKey.value ?? 'null'}`)
 }
 
@@ -157,6 +160,7 @@ onMounted(() => {
     <p data-testid="host-session">session:{{ sessionKey ?? 'null' }} user:{{ userName || 'none' }} tick:{{ renderTick }}</p>
     <p data-testid="host-event-log">{{ eventLog.join('|') }}</p>
     <p data-testid="host-ready-count">ready-count:{{ mountedCount }}</p>
+    <p data-testid="host-instance-id">{{ instanceId }}</p>
 
     <div style="margin: 8px 0">
       <button data-testid="act-switch-b" @click="switchToB">换账号 B</button>
