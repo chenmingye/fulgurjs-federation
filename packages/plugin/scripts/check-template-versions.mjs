@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * 正式模板版本同步与打包内容永久发版门禁（纳入 packages/plugin build 与 CI publish）。
  *

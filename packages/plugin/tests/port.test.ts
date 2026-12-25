@@ -58,7 +58,7 @@ describe('fulgurjs port', () => {
     // 词边界：15333 不受 5333 替换影响
     fs.writeFileSync(path.join(root, 'remote/package.json'), '{"x": 15333}')
     const plan2 = planPortChange(root, 'remote', 5341)
-    expect(plan2.plans.find((p) => p.file.endsWith('remote/package.json'))?.hits).toBe(0)
+    expect(plan2.plans.find((p) => p.file.replace(/\\/g, '/').endsWith('remote/package.json'))?.hits).toBe(0)
     fs.rmSync(root, { recursive: true, force: true })
   })
 

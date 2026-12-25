@@ -25,12 +25,13 @@ it('父进程与生成子进程都观察同路径链接换目标和断链，不�
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-realpath-'))
   try {
     const left = path.join(root, '中文-left'), right = path.join(root, 'right'), link = path.join(root, 'link')
-    fs.mkdirSync(left); fs.mkdirSync(right); fs.symlinkSync(left, link, 'dir')
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    fs.mkdirSync(left); fs.mkdirSync(right); fs.symlinkSync(left, link, linkType)
     const generated = new Function('fs', genTypeRealpath() + '\nreturn realpath;')(fs) as (file: string) => string
-    expect(realPath(link)).toBe(fs.realpathSync(left))
+    expect(realPath(link)).toBe(realPath(left))
     expect(generated(link)).toBe(realPath(link))
-    fs.unlinkSync(link); fs.symlinkSync(right, link, 'dir')
-    expect(realPath(link)).toBe(fs.realpathSync(right))
+    fs.unlinkSync(link); fs.symlinkSync(right, link, linkType)
+    expect(realPath(link)).toBe(realPath(right))
     expect(generated(link)).toBe(realPath(link))
     fs.rmdirSync(right)
     expect(() => realPath(link)).toThrow()
