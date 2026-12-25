@@ -98,6 +98,7 @@ import { loadRemote, loadShare } from '@fulgurjs/federation/runtime'
 | 全部 API 签名与语义 | [API 参考](https://github.com/chenmingye/fulgurjs-federation/blob/master/docs/zh/reference/api.md) |
 | CLI 命令与退出码 | [CLI 参考](https://github.com/chenmingye/fulgurjs-federation/blob/master/docs/zh/reference/cli.md) |
 | 错误码（现象/原因/修法） | [错误码总表](https://github.com/chenmingye/fulgurjs-federation/blob/master/docs/zh/reference/errors.md) |
+| 功能测试覆盖与验证状态 | [测试覆盖与回归矩阵](https://github.com/chenmingye/fulgurjs-federation/blob/master/docs/zh/reference/test-coverage.md) |
 | 按症状排错 / 兼容范围 | [排错](https://github.com/chenmingye/fulgurjs-federation/blob/master/docs/zh/troubleshooting/README.md) |
 | 模板与示例运行 | [示例总览](https://github.com/chenmingye/fulgurjs-federation/blob/master/examples/README.md) |
 

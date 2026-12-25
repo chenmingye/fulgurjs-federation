@@ -65,6 +65,7 @@ Host/child describe mounting; provider/consumer describe module loading, and one
 | [API reference](reference/api.md) | Every public API of the four entries: purpose/import location/signature/default value/return value/lifecycle/error boundaries/full usage |
 | [CLI reference](reference/cli.md) | create / init / explain / check-pages / doctor / port: syntax/flags/default values/side effects/exit codes/examples |
 | [Error code table](reference/errors.md) | All error codes, each with symptom/cause/fix |
+| [Test coverage matrix](reference/test-coverage.md) | Automated verification status for every capability (fully guarded / partial / prioritized gaps & release checklist) |
 
 ### Troubleshooting (troubleshooting/)
 

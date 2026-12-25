@@ -53,12 +53,13 @@ docs/
 | 全部公共 API（用途/签名/默认值/生命周期/错误边界） | [API 参考](zh/reference/api.md) |
 | CLI 全部命令（语法/参数/退出码/示例） | [CLI 参考](zh/reference/cli.md) |
 | 全部错误码总表（现象/原因/修法） | [错误码总表](zh/reference/errors.md) |
+| 功能测试覆盖与回归验证矩阵（已测/待补/发版清单） | [测试覆盖矩阵](zh/reference/test-coverage.md) |
 
 ## 英文文档
 
 - English documentation center（与 [docs/zh/](zh/README.md) 逐文件镜像，目录与主题一一对应）：[docs/en/README.md](en/README.md)
   - English guides: [Getting started](en/guide/getting-started.md) 起（[en/guide/](en/README.md#directory)）
-  - English reference: [Configuration](en/reference/configuration.md) / [API](en/reference/api.md) / [CLI](en/reference/cli.md) / [Error codes](en/reference/errors.md)
+  - English reference: [Configuration](en/reference/configuration.md) / [API](en/reference/api.md) / [CLI](en/reference/cli.md) / [Error codes](en/reference/errors.md) / [Test coverage matrix](en/reference/test-coverage.md)
   - English troubleshooting: [by symptom](en/troubleshooting/README.md) / [compatibility](en/troubleshooting/compatibility.md)
 
 ## 维护者文档

@@ -100,6 +100,7 @@ Rule of thumb: import from the entry of the framework your app runs on; framewor
 | Full API signatures & semantics | [API reference](https://github.com/chenmingye/fulgurjs-federation/blob/master/docs/en/reference/api.md) |
 | CLI commands & exit codes | [CLI reference](https://github.com/chenmingye/fulgurjs-federation/blob/master/docs/en/reference/cli.md) |
 | Error codes (symptom/cause/fix) | [Error code table](https://github.com/chenmingye/fulgurjs-federation/blob/master/docs/en/reference/errors.md) |
+| Test coverage & verification matrix | [Test coverage matrix](https://github.com/chenmingye/fulgurjs-federation/blob/master/docs/en/reference/test-coverage.md) |
 | Troubleshooting / compatibility | [Troubleshooting](https://github.com/chenmingye/fulgurjs-federation/blob/master/docs/en/troubleshooting/README.md) |
 | Templates & demos | [Examples overview](https://github.com/chenmingye/fulgurjs-federation/blob/master/examples/README.md) |
 

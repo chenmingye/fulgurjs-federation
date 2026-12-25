@@ -65,6 +65,7 @@
 | [API 参考](reference/api.md) | 四个入口的全部公共 API：用途/导入位置/签名/默认值/返回/生命周期/错误边界/完整用法 |
 | [CLI 参考](reference/cli.md) | create / init / explain / check-pages / doctor / port：语法/参数/默认值/副作用/退出码/示例 |
 | [错误码总表](reference/errors.md) | 全部错误码，逐条现象/原因/修法 |
+| [测试覆盖与回归矩阵](reference/test-coverage.md) | 全部功能的自动化测试状态（已全自动守护 / 部分覆盖 / 待补缺口与发版防回归清单） |
 
 ### 排错（troubleshooting/）
 
