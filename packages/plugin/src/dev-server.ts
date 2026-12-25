@@ -222,11 +222,12 @@ export function createDevServerController(): DevServerController {
     }
 
     // ---- 开发态诊断面板：/@fulgurjs-inspect（HTML）与 /@fulgurjs-inspect?format=json（JSON+实时探针）----
-    // 挂在 remote 端点之后、404 兜底之前；宿主、远程、双向联邦均可直接访问，零生产体积开销。
+    // 插入 Connect 中间件栈首位，防止靠前注册的 vite-plugin-html 等 SPA historyApiFallback
+    // 把浏览器带 Accept: text/html 的无后缀导航提前改写回 index.html；无 stack 的单测替身回退 use()。
     {
       const baseNorm = ctx.base
-      server.middlewares.use((req, res, next) => {
-        const rawUrl = req.url ?? ''
+      const inspectMiddleware = (req: any, res: any, next: () => void) => {
+        const rawUrl = req.originalUrl ?? req.url ?? ''
         const qIdx = rawUrl.indexOf('?')
         const pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx)
         const query = qIdx === -1 ? '' : rawUrl.slice(qIdx + 1)
@@ -259,7 +260,13 @@ export function createDevServerController(): DevServerController {
         res.setHeader('Content-Type', 'text/html; charset=utf-8')
         res.setHeader('Cache-Control', 'no-cache')
         res.end(genDevInspectHtml(n, baseNorm))
-      })
+      }
+      const stack = (server.middlewares as unknown as { stack?: Array<{ route: string; handle: unknown }> }).stack
+      if (Array.isArray(stack)) {
+        stack.unshift({ route: '', handle: inspectMiddleware })
+      } else {
+        server.middlewares.use(inspectMiddleware)
+      }
     }
 
     // ---- host 端：dev 远程类型同步（后台，不阻塞页面服务）----

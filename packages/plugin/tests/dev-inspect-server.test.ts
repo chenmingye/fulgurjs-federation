@@ -117,4 +117,71 @@ describe('/@fulgurjs-inspect 开发态诊断面板中间件', () => {
       fs.rmSync(root, { recursive: true, force: true })
     }
   })
+
+  it('当 Connect 中间件栈前面已有 SPA historyApiFallback（如 vite-plugin-html）时，/@fulgurjs-inspect 仍优先命中且自带空 favicon', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fg-inspect-spa-'))
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'jeecg-host', private: true }))
+      const plugins = federation({
+        name: 'jeecg-host',
+        remotes: { bpm: { dev: 'http://127.0.0.1:38721/flowable' } },
+        shared: {},
+      })
+      const pre = plugins[0] as any
+      await pre.config({ root, base: '/main/' }, { command: 'serve' })
+      pre.configResolved({ base: '/main/', plugins: [], logger: { warn: () => {} } })
+
+      // 模拟靠前注册的 vite-plugin-html SPA 回退中间件：遇到 Accept: text/html 就直接返回主应用 index.html
+      const stack: Array<{ route: string; handle: (req: any, res: any, next: () => void) => void }> = [
+        {
+          route: '',
+          handle: (req, res, next) => {
+            if (String(req.headers?.accept ?? '').includes('text/html')) {
+              res.setHeader('Content-Type', 'text/html')
+              res.end('<html><title>SPA Index</title></html>')
+              return
+            }
+            next()
+          },
+        },
+      ]
+      pre.configureServer({
+        middlewares: {
+          stack,
+          use: (handle: any) => stack.push({ route: '', handle }),
+        },
+        httpServer: { once: () => {} },
+        pluginContainer: { resolveId: async () => null },
+      })
+
+      const hit = (url: string, headers: Record<string, string>) =>
+        new Promise<{ body: string }>((resolve) => {
+          const res = {
+            statusCode: 200,
+            setHeader: () => {},
+            end: (body = '') => resolve({ body: String(body) }),
+          }
+          let idx = 0
+          const step = () => {
+            const layer = stack[idx++]
+            if (!layer) return resolve({ body: '' })
+            layer.handle({ url, originalUrl: url, method: 'GET', headers }, res, step)
+          }
+          step()
+        })
+
+      const res = await hit('/main/@fulgurjs-inspect', { accept: 'text/html,application/xhtml+xml' })
+      expect(res.body).toContain('Fulgurjs 联邦诊断面板 · jeecg-host')
+      expect(res.body).toContain('<link rel="icon" href="data:," />')
+      expect(res.body).not.toContain('SPA Index')
+
+      // 普通业务路由仍正常落回 SPA fallback
+      const normalRes = await hit('/main/dashboard/analysis', { accept: 'text/html' })
+      expect(normalRes.body).toContain('SPA Index')
+    } finally {
+      warnSpy.mockRestore()
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
 })

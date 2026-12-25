@@ -409,6 +409,7 @@ export function genDevInspectHtml(options: NormalizedOptions, base: string): str
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="icon" href="data:," />
   <title>Fulgurjs 联邦诊断面板 · ${escapeHtml(payload.app.name)}</title>
   <style>
     :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }

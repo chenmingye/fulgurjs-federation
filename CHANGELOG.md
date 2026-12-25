@@ -1,5 +1,10 @@
 # 当前发布说明
 
+## 6.17.5
+
+- **修复开发态 `/@fulgurjs-inspect` 在含 `vite-plugin-html` 的工程中被 SPA 回退劫持的问题**：将 `/@fulgurjs-inspect` 中间件前置注册到 Vite Connect 栈首位（并优先读取 `req.originalUrl`），避免浏览器携带 `Accept: text/html` 导航时被靠前的 `historyApiFallback` 改写回宿主 `index.html`；同时在诊断页 HTML 内联空 `favicon` 消除控制台 `/favicon.ico` 404 噪音。
+- **五套模板版本同步**：将 5 套正式模板共 12 个子应用依赖同步至 `6.17.5`。
+
 ## 6.17.4
 
 - **开发态白屏哨兵与一键诊断面（生产构建零字节开销）**：在 Vite `serve` 阶段自动注入开发态白屏哨兵与 `window.__FULGURJS_DIAGNOSE__()`（不进入任何生产产物，`runtime.js` gzip 保持 `11257B ≤ 11328B`），当桥接容器长期 `idle`（等待登录态/`session` 返回空）、长期 `pending`（远程未启动或预构建卡住）、`ready` 但高度塌陷为 `0px`（父容器未设高度），或 `ready` 但内部无可见 DOM（子路由 404 或内部渲染报错）时，按状态去重在控制台自动输出中文提示；同时在 Vite dev server 暴露 `<base>/@fulgurjs-inspect`（及 `?format=json`）内置诊断面板，实时探测各 `remotes` 连通性并展示配置与主页面运行态报告。
