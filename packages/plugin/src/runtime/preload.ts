@@ -43,7 +43,9 @@ export function createPreloadRemote(
     const { remote: name, module } = parseSpec(spec)
     const remote = remotes.get(name)
     if (!remote) {
-      throw new FgError(ErrorCodes.REMOTE_UNKNOWN, `未知远程应用 "${name}"。请先注册该远程应用。`, { remote: name })
+      const err = new FgError(ErrorCodes.REMOTE_UNKNOWN, `未知远程应用 "${name}"。请先注册该远程应用。`, { remote: name })
+      emitError({ remote: name, error: err })
+      throw err
     }
     const mode = opts.mode ?? 'preload'
     const timeoutMs = remote.timeout ?? DEFAULT_STYLE_TIMEOUT

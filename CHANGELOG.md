@@ -1,5 +1,15 @@
 # 当前发布说明
 
+## 6.17.8
+
+- **补齐 Vue/React 桥接宿主与运行时未知远程错误的全链路诊断上报**：
+  - `createVueBridgeApp` 与 `createReactBridgeApp` 在会话校验、挂载、卸载封锁与契约/路由校验边界统一经 `reportRemoteObservation` 上报错误（同一错误对象跨边界自动去重），修复此前 `MFU-015` / `MFU-016` / `MFU-017` / `MFU-030` / `MFU-031` / `MFU-034` 桥接错误在页面展示卡片后却未记入 `window.__FULGURJS_INFO__.errors`、`window.__FULGURJS_DIAGNOSE__()`、`/@fulgurjs-inspect` 与 `fulgurjs:error` 事件的问题。
+  - `loadRemote` / `preloadRemote` / `getContainer` 在抛出 `MFU-008`（未知远程名）及 `MFU-014`（`setup` 同步递归自加载）前同步调用 `emitError`，确保拼错远程名等常见故障也会出现在运行态诊断面板与最近错误历史中。
+- **修复 `RoutingChannel` 构造失败导致路由前缀永久锁死的问题**：当自定义宿主导航适配器的 `host.subscribe()` 在通道构造期抛错时，立即回滚释放已登记的 `basePath`，避免该前缀残留引发后续所有挂载永久报 `MFU-030`。
+- **优化开发与生产 `remoteEntry` 的 `MFU-006` 报错可读性**：当请求的模块未被远程应用暴露时，直接以中文列出该远程当前实际暴露的 `exposes` 清单与排查修法，替代原先的简略英文提示。
+- **补齐 npm 正式包文档与 GitHub 仓库完全同步**：在 `sync-package-docs.mjs` 与 `package.json` `files` 中补充打包中英文 `test-coverage.md`、`configuration.md`、`cli.md`，并同步更新中英文 `README`（补齐 `/@fulgurjs-inspect`、5 项白屏哨兵、`renderErrorComponent: true`、React 自动 `session` 与 18 项 CI 验证矩阵说明）。
+- **五套官方模板版本同步**：同步全部 5 套正式模板共 12 个子应用依赖至 `6.17.8`。
+
 ## 6.17.7
 
 - **修复 Windows 平台下 `fulgurjs:vue-post` 与 `isExposeTargetFile` 路径分隔符不匹配问题**：Vite 在 Windows 下传给 `transform` 钩子的模块 `id` 使用正斜杠（`D:/...`），而配置归一化的 `root` 来自 `path.resolve`（反斜杠 `D:\...`）。此前直接使用 `path.sep` 比较导致 Windows 上 `isAppSource` 与 `isExposeTargetFile` 恒为 `false`，进而使 Windows 开发态的 `MFU-019` Vue 运行时双实例证据注入、入口改写与 `virtual:fulgurjs-runtime-proxy` 改道被跳过。现统一归一化为正斜杠后再判定，并由 Windows 真实 Chromium CI（19 项 E2E）与跨平台单测持续守护。

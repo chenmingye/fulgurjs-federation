@@ -229,7 +229,12 @@ export class RoutingChannel implements BridgeChildRoute {
     this.current = matchesBasePath(initial.pathname, this.basePath) ? toChildLocation(initial, this.basePath) : { pathname: '/', search: '', hash: '' }
     this.lastConfirmed = { ...this.current }
     this.releasePrefix = acquireRoutingPrefix(this.basePath, spec)
-    this.unsubHost = host.subscribe((loc) => this.handleHostLocation(loc))
+    try {
+      this.unsubHost = host.subscribe((loc) => this.handleHostLocation(loc))
+    } catch (e) {
+      this.releasePrefix()
+      throw e
+    }
   }
 
   private emit(loc: BridgeLocation): void {

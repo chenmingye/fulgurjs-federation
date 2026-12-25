@@ -15,6 +15,7 @@
 import { defineComponent, h, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, toRaw, watch, type Component, type DefineComponent, type PropType } from 'vue'
 import type { AppContext } from './context'
 import { clearAppContext, provideAppContext } from './context'
+import { remoteNameOf, reportRemoteObservation } from './host-pages-core'
 import type { createAutomaticBridgeSession } from './bridge-session-auto'
 import {
   assertBridgeContract,
@@ -219,6 +220,7 @@ export function createVueBridgeAppWithLoader(loadRemote: LoadRemoteFn, automatic
               // 后续重试与 sessionKey 变化都不得在清理状态不明的 el 上重挂（BN09）
               const err = bridgeHostError('unmount', spec, e)
               containerBlocked = true
+              reportRemoteObservation({ remote: remoteNameOf(spec), error: err })
               console.error('[fulgurjs] 桥接应用卸载失败，该容器已封锁（同页只能刷新恢复）：', diagnosticMessage(err))
               error.value = err
               status.value = 'error'
@@ -235,12 +237,16 @@ export function createVueBridgeAppWithLoader(loadRemote: LoadRemoteFn, automatic
           status.value = 'pending'
           error.value = undefined
           if (managedSession && props.sessionKey !== undefined) {
-            error.value = bridgeHostError('getContext', spec, new Error('session 自动管理与 sessionKey prop 不能同时设置；保留 session 身份 getter，移除手工代次绑定。'))
+            const err = bridgeHostError('getContext', spec, new Error('session 自动管理与 sessionKey prop 不能同时设置；保留 session 身份 getter，移除手工代次绑定。'))
+            reportRemoteObservation({ remote: remoteNameOf(spec), error: err })
+            error.value = err
             status.value = 'error'
             return
           }
           if (managedSession?.error.value !== undefined) {
-            error.value = bridgeHostError('getContext', spec, managedSession.error.value)
+            const err = bridgeHostError('getContext', spec, managedSession.error.value)
+            reportRemoteObservation({ remote: remoteNameOf(spec), error: err })
+            error.value = err
             status.value = 'error'
             return
           }
@@ -297,6 +303,7 @@ export function createVueBridgeAppWithLoader(loadRemote: LoadRemoteFn, automatic
             status.value = 'ready'
           } catch (e) {
             if (myGeneration !== generation) return
+            reportRemoteObservation({ remote: remoteNameOf(spec), error: e })
             error.value = e
             status.value = 'error'
           }        }

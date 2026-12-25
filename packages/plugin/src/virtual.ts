@@ -624,7 +624,8 @@ export async function init(shareScopeMap) {
 export async function get(moduleName) {
   const loader = exposes[moduleName];
   if (!loader) {
-    const err = new Error('MFU-006: module "' + moduleName + '" is not exposed by remote "' + name + '"');
+    const available = Object.keys(exposes).join('、') || '（空）';
+    const err = new Error('[fulgurjs:MFU-006] 现象：远程应用 "' + name + '" 未暴露模块 "' + moduleName + '"。\\n原因：当前仅暴露了 ' + available + '。\\n修法：核对 exposes 键名（区分大小写）或修改消费方加载路径。');
     err.code = 'MFU-006';
     throw err;
   }
@@ -746,7 +747,8 @@ export function genBuildRemoteEntry(options: NormalizedOptions, exposeAbsPaths: 
     `export async function get(moduleName) {`,
     `  const loader = exposes[moduleName];`,
     `  if (!loader) {`,
-    `    const err = new Error('MFU-006: module "' + moduleName + '" is not exposed by remote "' + name + '"');`,
+    `    const available = Object.keys(exposes).join('、') || '（空）';`,
+    `    const err = new Error('[fulgurjs:MFU-006] 现象：远程应用 "' + name + '" 未暴露模块 "' + moduleName + '"。\\n原因：当前仅暴露了 ' + available + '。\\n修法：核对 exposes 键名（区分大小写）或修改消费方加载路径。');`,
     `    err.code = 'MFU-006';`,
     `    throw err;`,
     `  }`,

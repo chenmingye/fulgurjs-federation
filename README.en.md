@@ -79,13 +79,15 @@ Rule of thumb: import from the entry of the framework your app runs on; framewor
 
 ## Capabilities
 
-- **Components & modules**: `remoteComponent` (Vue/React), `useLoadRemote`, `RemoteErrorBoundary`, `loadRemote` — explicit retryable error states, no silent fallbacks.
+- **Components & modules**: `remoteComponent` (Vue/React; Vue supports `renderErrorComponent: true` built-in render-error fallback card), `useLoadRemote`, `RemoteErrorBoundary`, `loadRemote` — explicit collapsible retryable error cards, no silent fallbacks.
 - **Per-page pages**: `definePages` + `createHostPages` (host route table → remote pages) with CLI `check-pages` contract checks.
-- **Full sub app bridge**: `defineBridgeApp` (child) + `createVueBridgeApp` / `createReactBridgeApp` (host); mount/unmount, session epochs, unmount-failure quarantine.
+- **Full sub app bridge**: `defineApplication` (shared standalone/bridge assembly; custom contracts can use `defineBridgeApp`) + `createVueBridgeApp` / `createReactBridgeApp` (host; both Vue and React support automatic `session` identity getters); mount/unmount, session epochs, unmount-failure container quarantine.
 - **URL sync**: `createVueBridgeNavigation` / `createReactBridgeNavigation` (host) + Vue factory returning `{ app, router }` / `createReactBridgeRouter` (child); deep-link refresh, guard cancellation, query/hash preservation.
+- **Dev white-screen diagnostics**: built-in `/@fulgurjs-inspect` visual health panel, 5 automatic white-screen sentinels (`idle` / `pending` / `0px` height collapse / empty visible container / Vue child route 404, ignoring `display: none` hidden tabs), and one-line `window.__FULGURJS_DIAGNOSE__()`; zero bytes in production builds.
 - **Shared dependencies**: singleton / requiredVersion / strictVersion / shareScope / eager, sync & async negotiation, React 18/19 multi-version isolation.
 - **Remote types**: providers ship distributable declarations with the build (real SFC props/generics/overloads), hosts sync automatically in dev — plain imports and `loadRemote`/`remoteComponent`/bridge factories share one set of types, misspelled entries fail at compile time; the `types` CLI command syncs and validates for CI before typecheck. Dev generates within public-contract boundaries and fails explicitly on unsupported extraction or budget overflow without an automatic full scan; `dts.devCheck: "implementation"` enables full static implementation checking. Production build and CLI always check original source; available types do not prove application implementation correctness.
 - **CLI**: `create` / `init` / `explain` / `types` / `check-pages` / `doctor` / `port`.
+- **Full CI verification matrix**: 18 CI jobs covering Vite 5–8 dev & prod, Chromium / Firefox / WebKit cross-browser, native Windows compatibility, Nginx deployment doctor checks, and package smoke tests — see [Test coverage matrix](https://github.com/chenmingye/fulgurjs-federation/blob/master/docs/en/reference/test-coverage.md).
 
 ## Documentation
 

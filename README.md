@@ -77,13 +77,15 @@ import { loadRemote, loadShare } from '@fulgurjs/federation/runtime'
 
 ## 能力地图
 
-- **组件与模块**：`remoteComponent`（Vue/React）、`useLoadRemote`、`RemoteErrorBoundary`、`loadRemote` —— 失败显式错误态可重试，不静默兜底。
+- **组件与模块**：`remoteComponent`（Vue/React，Vue 支持 `renderErrorComponent: true` 内置渲染报错兜底卡片）、`useLoadRemote`、`RemoteErrorBoundary`、`loadRemote` —— 失败显式可折叠错误卡片可重试，不静默兜底。
 - **逐页接入**：`definePages` + `createHostPages`（宿主页面路由表 → 远程页面），CLI `check-pages` 启动期契约核对。
-- **完整子应用桥接**：`defineApplication`（独立/嵌入共用装配；自定义契约可用 `defineBridgeApp`）+ `createVueBridgeApp` / `createReactBridgeApp`（宿主）；挂载/卸载、会话代次、卸载失败封锁。
+- **完整子应用桥接**：`defineApplication`（独立/嵌入共用装配；自定义契约可用 `defineBridgeApp`）+ `createVueBridgeApp` / `createReactBridgeApp`（宿主，Vue 与 React 均支持自动 `session` 身份 getter）；挂载/卸载、会话代次、卸载失败容器封锁。
 - **URL 同步**：`createVueBridgeNavigation` / `createReactBridgeNavigation`（宿主）+ Vue 工厂返回 `{ app, router }` / `createReactBridgeRouter`（子应用）；深链刷新、守卫取消、query/hash 保留。
+- **开发态防白屏与诊断**：内置 `/@fulgurjs-inspect` 可视化诊断面板、5 项自动白屏哨兵（长期 `idle` / `pending` / `0px` 高度塌陷 / 容器为空 / Vue 子路由 404，自动忽略 `display: none` 隐藏页签）与控制台一键 `window.__FULGURJS_DIAGNOSE__()`；生产构建零字节引入。
 - **共享依赖**：singleton / requiredVersion / strictVersion / shareScope / eager，同步与异步裁决，React 18/19 多版本隔离。
 - **远程类型**：提供方随构建产出可分发声明（SFC 真实 props/泛型/重载），宿主 dev 自动同步——普通 import 与 `loadRemote`/`remoteComponent`/桥接工厂共用一套类型，拼错入口编译期报错；CLI `types` 供 CI 在 typecheck 前同步校验。 开发期默认只在公开合同边界内生成，不能安全提取或超预算时明确停止，不自动完整扫描；`dts.devCheck: "implementation"` 可启用完整静态实现检查；生产构建和 CLI 始终检查真实源码，类型就绪不代表业务实现检查通过。
 - **CLI**：`create` / `init` / `explain` / `types` / `check-pages` / `doctor` / `port`。
+- **全矩阵自动化验证**：18 个 CI 任务覆盖 Vite 5–8 开发与生产、Chromium / Firefox / WebKit 跨浏览器、Windows 原生兼容、Nginx 部署巡检与发包冒烟，详见[测试覆盖与回归矩阵](https://github.com/chenmingye/fulgurjs-federation/blob/master/docs/zh/reference/test-coverage.md)。
 
 ## 文档
 

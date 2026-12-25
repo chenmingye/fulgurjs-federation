@@ -24,6 +24,7 @@ import {
 } from 'react'
 import type { AppContext } from './context'
 import { provideAppContext } from './context'
+import { remoteNameOf, reportRemoteObservation } from './host-pages-core'
 import { evaluateAutomaticSession, type BridgeSessionIdentity } from './bridge-session-auto-core'
 import {
   assertBridgeContract,
@@ -204,12 +205,16 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
           setStatus('pending')
           setError(undefined)
           if (snap.sessionConflict) {
-            setError(bridgeHostError('getContext', spec, new Error('session 自动管理与 sessionKey prop 不能同时设置；保留 session 身份 getter，移除手工代次绑定。')))
+            const err = bridgeHostError('getContext', spec, new Error('session 自动管理与 sessionKey prop 不能同时设置；保留 session 身份 getter，移除手工代次绑定。'))
+            reportRemoteObservation({ remote: remoteNameOf(spec), error: err })
+            setError(err)
             setStatus('error')
             return
           }
           if (snap.autoSessionError !== undefined) {
-            setError(bridgeHostError('getContext', spec, snap.autoSessionError))
+            const err = bridgeHostError('getContext', spec, snap.autoSessionError)
+            reportRemoteObservation({ remote: remoteNameOf(spec), error: err })
+            setError(err)
             setStatus('error')
             return
           }
@@ -245,6 +250,7 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
               // MFU-016（phase: unmount，单点包装，5.5.0）：已是插件诊断的错误原样保留，
               // 不再出现 spec 占位 'bridge' 或 cause 双重包装
               const err = bridgeHostError('unmount', spec, e)
+              reportRemoteObservation({ remote: remoteNameOf(spec), error: err })
               console.error('[fulgurjs] 桥接应用卸载失败：', diagnosticMessage(err))
               // 若已有新代次接管当前容器（如快速切 sessionKey 或 StrictMode 重挂），旧隔离 slot 的迟到卸载异常
               // 仅记录诊断日志，不得污染新实例状态或误封锁健康容器
@@ -289,6 +295,7 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
             setStatus('ready')
           } catch (e) {
             if (generationRef.current !== myGen) return
+            reportRemoteObservation({ remote: remoteNameOf(spec), error: e })
             setError(e)
             setStatus('error')
           }
@@ -308,6 +315,7 @@ export function createReactBridgeAppWithLoader(loadRemote: LoadRemoteFn) {
               c.unmount(el)
             } catch (e) {
               const err = bridgeHostError('unmount', spec, e)
+              reportRemoteObservation({ remote: remoteNameOf(spec), error: err })
               console.error('[fulgurjs] 桥接应用卸载失败：', diagnosticMessage(err))
               blockedRef.current = true
               setError(err)

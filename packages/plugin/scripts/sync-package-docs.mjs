@@ -14,10 +14,16 @@ const filesToCopy = [
   ['README.en.md', 'README.en.md'],
   ['CHANGELOG.md', 'CHANGELOG.md'],
   ['docs/zh/reference/api.md', 'docs/zh/reference/api.md'],
+  ['docs/zh/reference/cli.md', 'docs/zh/reference/cli.md'],
+  ['docs/zh/reference/configuration.md', 'docs/zh/reference/configuration.md'],
   ['docs/zh/reference/errors.md', 'docs/zh/reference/errors.md'],
+  ['docs/zh/reference/test-coverage.md', 'docs/zh/reference/test-coverage.md'],
   ['docs/zh/reference/types.md', 'docs/zh/reference/types.md'],
   ['docs/en/reference/api.md', 'docs/en/reference/api.md'],
+  ['docs/en/reference/cli.md', 'docs/en/reference/cli.md'],
+  ['docs/en/reference/configuration.md', 'docs/en/reference/configuration.md'],
   ['docs/en/reference/errors.md', 'docs/en/reference/errors.md'],
+  ['docs/en/reference/test-coverage.md', 'docs/en/reference/test-coverage.md'],
   ['docs/en/reference/types.md', 'docs/en/reference/types.md'],
 ]
 

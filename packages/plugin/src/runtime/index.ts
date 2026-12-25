@@ -1126,22 +1126,26 @@ function createRuntime() {
     const { remote: name, module } = parseRemoteSpec(spec)
     // MFU-014：setup/onSession 同步执行段内递归 loadRemote 同一远程（自等待死锁的显式报错）
     if (module && lifecycleSyncRemote === name) {
-      throw new FgError(
+      const err = new FgError(
         ErrorCodes.SETUP_RECURSION,
         `现象："${spec}" 的 setup/onSession 同步加载自身模块。\n` +
           `原因：初始化等待自身完成，形成循环。\n修法：将同一远程的加载移到页面组件，或通过 context 解耦。`,
         { remote: name },
       )
+      emitError({ remote: name, error: err })
+      throw err
     }
     // WP6：观测 hook 自身抛错不把成功的模块加载改成失败（仅告警）
     observe('beforeLoadRemote', { remote: name, module })
     const remote = remotes.get(name)
     if (!remote) {
-      throw new FgError(
+      const err = new FgError(
         ErrorCodes.REMOTE_UNKNOWN,
         `未知远程应用 "${name}"。请在 federation({ remotes }) 中配置，或在加载前调用 registerRemote()。`,
         { remote: name },
       )
+      emitError({ remote: name, error: err })
+      throw err
     }
     const fallbackOnError = async (err: unknown) => {
       if (!opts?.fallbackModule) throw err
@@ -1218,7 +1222,9 @@ function createRuntime() {
   function getContainer(name: string): Promise<any> {
     const remote = remotes.get(name)
     if (!remote) {
-      throw new FgError(ErrorCodes.REMOTE_UNKNOWN, `未知远程应用 "${name}"。请先注册该远程应用。`, { remote: name })
+      const err = new FgError(ErrorCodes.REMOTE_UNKNOWN, `未知远程应用 "${name}"。请先注册该远程应用。`, { remote: name })
+      emitError({ remote: name, error: err })
+      throw err
     }
     return acquireContainer(remote)
   }
