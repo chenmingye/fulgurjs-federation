@@ -144,8 +144,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 6.x = 基线生产路径；8.x = rolldown 生产路径（V8-SYNC-FACADE 后全量纳入）
-        vite: [6.4.3, 8.3.2]
+        # 6.x = Rollup 基线；7.x = Rollup 最新；8.x = Rolldown 生产路径（全主流大版本覆盖）
+        vite: [6.4.3, 7.3.6, 8.3.2]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -169,6 +169,10 @@ jobs:
         run: pnpm --dir e2e exec playwright install --with-deps chromium
       - name: prod 构建 + 隔离 NGINX 启动
         run: bash e2e/scripts/prod-setup.sh
+      - name: fulgurjs doctor 真实 NGINX 站点巡检（GAP-08）
+        run: |
+          PORT=$(cat e2e/.prod-port)
+          node packages/plugin/dist/cli.js doctor --base "http://127.0.0.1:${PORT}" --apps remote-a,remote-b,remote-react
       - name: e2e（prod 套件）
         run: |
           set +e

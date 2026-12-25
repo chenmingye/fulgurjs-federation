@@ -315,5 +315,27 @@ try {
   reactDev.kill('SIGTERM')
 }
 
+// GAP-09：从打包后的正式包直接执行 CLI `create vue-vue` 脚手架冒烟，验证包内模板完整可落地
+const scaffoldDir = path.join(tmp, 'scaffold-vue-vue')
+const cliBin = path.join(consumer, 'node_modules', '@fulgurjs', 'federation', 'dist', 'cli.js')
+const createRes = spawnSync(process.execPath, [cliBin, 'create', 'vue-vue', '--dir', scaffoldDir, '--no-install'], {
+  cwd: tmp,
+  stdio: 'inherit',
+})
+if (createRes.status !== 0) fail(`create vue-vue 执行失败（exit ${createRes.status}）`)
+for (const rel of [
+  'package.json',
+  'pnpm-workspace.yaml',
+  'host/package.json',
+  'host/vite.config.ts',
+  'remote/package.json',
+  'remote/vite.config.ts',
+  'scripts/dev.mjs',
+  'scripts/prod.mjs',
+]) {
+  if (!fs.existsSync(path.join(scaffoldDir, rel))) fail(`create vue-vue 脚手架产物缺失：${rel}`)
+}
+log('CLI create vue-vue scaffolding OK（正式包模板完整落地）')
+
 fs.rmSync(tmp, { recursive: true, force: true })
-log(`PASS: tarball ${tarball} — exports 解析（./react）/ 类型文件 / vite build（Vue+React）/ dev 页面加载（Vue+React）全部通过`)
+log(`PASS: tarball ${tarball} — exports 解析（./react）/ 类型文件 / vite build（Vue+React）/ dev 页面加载（Vue+React）/ CLI create 脚手架全部通过`)

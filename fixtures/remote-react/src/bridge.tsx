@@ -8,10 +8,10 @@ import { MemoryRouter } from 'react-router-dom'
 import { defineBridgeApp } from '@fulgurjs/federation/react'
 import { BridgeRoot, Counter, OnReady } from './bridge-ui'
 
-export default defineBridgeApp((props) => (
+export default defineBridgeApp((props, ctx) => (
   <MemoryRouter>
     <OnReady onReady={(props as any).onReady} />
     <Counter />
-    <BridgeRoot {...props} />
+    <BridgeRoot {...props} bridgeCtx={ctx} />
   </MemoryRouter>
 ))

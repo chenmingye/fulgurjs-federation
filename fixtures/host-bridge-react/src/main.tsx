@@ -12,21 +12,39 @@ import { getLatestHostContext, switchSession, logoutSession } from './host-conte
 const params = new URLSearchParams(window.location.search)
 const specParam = params.get('spec') ?? 'bridge'
 const multi = params.get('multi') === '1'
+const autoSessionMode = params.get('auto-session') === '1'
 
 // BN07：注入 onSession 真实延迟（远程 setup 读同一页面全局）
 if (params.get('onsession-delay') === '1') {
   ;(globalThis as any).__FG_ONSESSION_DELAY_MS__ = 400
 }
 
-// spec 允许切换正常/故障注入 expose（e2e 经 URL 驱动）
-const exposeName = specParam === 'broken' ? 'bridge-broken' : specParam === 'mount-fail' ? 'bridge-mount-fail' : 'bridge'
+// spec 允许切换正常/故障注入 expose（e2e 经 URL 驱动；spec=routed 用于不传 routing 触发跨端 MFU-034）
+const exposeName =
+  specParam === 'broken'
+    ? 'bridge-broken'
+    : specParam === 'mount-fail'
+      ? 'bridge-mount-fail'
+      : specParam === 'routed'
+        ? 'bridge-routed'
+        : 'bridge'
 const RemoteVueApp = createReactBridgeApp(`remote-a/${exposeName}`, {
   retries: 0,
   getContext: () => getLatestHostContext(),
 })
 
+let reactAutoUser: string | null = 'alice'
+const AutoSessionVueApp = createReactBridgeApp('remote-a/bridge', {
+  retries: 0,
+  session: () => reactAutoUser,
+  sessionStorageKey: 'e2e-react-auto-sess',
+  getContext: () => ({ user: reactAutoUser ? { name: reactAutoUser } : null }),
+})
+
 function Host(): React.ReactElement {
   const [sessionKey, setSessionKey] = useState<string | null>('sess-A')
+  const [autoUser, setAutoUser] = useState<string | null>('alice')
+  reactAutoUser = autoUser
   const [userName, setUserName] = useState('alice')
   const [label, setLabel] = useState('from-host-v1')
   const [renderTick, setRenderTick] = useState(0)
@@ -99,7 +117,15 @@ function Host(): React.ReactElement {
       </div>
 
       <div style={{ border: '1px solid #ccc', padding: 8 }} data-testid="bridge-area">
-        {multi ? (
+        {autoSessionMode ? (
+          <div data-testid="auto-session-area">
+            <p data-testid="auto-user">{`auto-user:${autoUser ?? 'null'}`}</p>
+            <button data-testid="auto-user-bob" onClick={() => setAutoUser('bob')}>切换 bob</button>
+            <button data-testid="auto-user-logout" onClick={() => setAutoUser(null)}>自动会话登出</button>
+            <button data-testid="auto-user-alice" onClick={() => setAutoUser('alice')}>重登 alice</button>
+            <AutoSessionVueApp appProps={{ label: `auto-${autoUser ?? 'none'}`, onReady: handleReady }} />
+          </div>
+        ) : multi ? (
           <>
             <RemoteVueApp sessionKey={sessionKey} appProps={{ label: 'inst-1', onReady: handleReady }} />
             <hr />

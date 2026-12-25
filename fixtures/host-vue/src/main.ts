@@ -12,6 +12,7 @@ import PromiseRemotePage from './pages/PromiseRemote.vue'
 import SharedStatePage from './pages/SharedState.vue'
 import StaticDepPage from './pages/StaticDep.vue'
 import FormGlobalPage from './pages/FormGlobal.vue'
+import RenderErrorPage from './pages/RenderError.vue'
 
 const routes = [
   { path: '/', component: HomePage },
@@ -24,6 +25,7 @@ const routes = [
   { path: '/shared-state', component: SharedStatePage },
   { path: '/static-dep', component: StaticDepPage },
   { path: '/form-global', component: FormGlobalPage },
+  { path: '/render-error', component: RenderErrorPage },
 ]
 
 const router = createRouter({ history: createWebHashHistory(), routes })

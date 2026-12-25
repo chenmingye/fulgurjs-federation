@@ -15,6 +15,9 @@ const multi = params.get('multi') === '1'
 // F6 专用：同文档两个独立桥接消费方（同一 runtime/注册表、同会话并存——
 // 页面级单会话合同下"异会话并存"必须被 MFU-017 拒绝，属预期行为而非污染）
 const dual = params.get('dual') === '1'
+const autoSessionMode = params.get('auto-session') === '1'
+const activationMode = params.get('activation') === '1'
+const hiddenTabMode = params.get('hidden-tab') === '1'
 
 // BN07：注入 onSession 真实延迟（远程 setup 读同一页面全局）
 if (params.get('onsession-delay') === '1') {
@@ -26,6 +29,15 @@ const RemoteReactApp = createVueBridgeApp(`remote-react/${specName === 'broken' 
   retries: 0,
   getContext: () => getLatestHostContext(),
 })
+
+const autoUser = ref<string | null>('alice')
+const AutoSessionReactApp = createVueBridgeApp('remote-react/bridge', {
+  retries: 0,
+  session: () => autoUser.value,
+  sessionStorageKey: 'e2e-vue-auto-sess',
+  getContext: () => ({ user: autoUser.value ? { name: autoUser.value } : null }),
+})
+const bridgeActive = ref(true)
 
 const sessionKey = ref<string | null>('sess-A')
 const userName = ref('alice')
@@ -169,9 +181,18 @@ onMounted(() => {
       <button data-testid="act-storm" @click="stormRerender">重渲染风暴</button>
       <button data-testid="act-remount" @click="remountBy">key 重挂</button>
       <button data-testid="act-toggle-label" @click="toggleLabel">换 props 引用</button>
+      <button v-if="activationMode" data-testid="act-toggle-active" @click="bridgeActive = !bridgeActive">active:{{ bridgeActive }}</button>
     </div>
 
-    <div v-if="dual" data-testid="dual-root">
+    <div v-if="autoSessionMode" data-testid="auto-session-area" style="border: 1px solid #ccc; padding: 8px">
+      <p data-testid="auto-user">auto-user:{{ autoUser ?? 'null' }}</p>
+      <button data-testid="auto-user-bob" @click="autoUser = 'bob'">切换 bob</button>
+      <button data-testid="auto-user-logout" @click="autoUser = null">自动会话登出</button>
+      <button data-testid="auto-user-alice" @click="autoUser = 'alice'">重登 alice</button>
+      <AutoSessionReactApp :app-props="{ label: `auto-${autoUser ?? 'none'}`, onReady: handleReady }" />
+    </div>
+
+    <div v-else-if="dual" data-testid="dual-root">
       <div v-for="(side, i) in dualSides" :key="i" style="border: 1px solid #888; margin: 10px 0; padding: 8px" :data-testid="`dual-${i + 1}-area`">
         <p :data-testid="`dual-${i + 1}-session`">session:{{ side.sessionKey ?? 'null' }} user:{{ side.user }}</p>
         <p :data-testid="`dual-${i + 1}-ready`">ready-count:{{ side.ready }}</p>
@@ -191,8 +212,12 @@ onMounted(() => {
       <RemoteReactApp
         :key="bridgeKey"
         :session-key="sessionKey"
+        :active="bridgeActive"
         :app-props="{ label, onReady: handleReady, nested: { origin: 'host-bridge-vue' } }"
       />
+      <div v-if="hiddenTabMode" style="display: none" data-testid="hidden-tab-wrapper">
+        <RemoteReactApp :session-key="sessionKey" :app-props="{ label: 'hidden-tab' }" />
+      </div>
     </div>
     <div v-else style="border: 1px solid #ccc; padding: 8px" data-testid="bridge-area">
       <RemoteReactApp :session-key="sessionKey" :app-props="{ label: 'inst-1', onReady: handleReady }" />

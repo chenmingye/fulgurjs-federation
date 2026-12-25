@@ -26,13 +26,59 @@ export function Counter() {
 export function BridgeRoot(props: Record<string, unknown>) {
   const location = useLocation()
   const navigate = useNavigate()
+  const ctx = props.bridgeCtx as
+    | {
+        isActive?: () => boolean
+        onActiveChange?: (fn: (active: boolean) => void) => () => void
+        capture?: () => () => boolean
+        createScope?: <K>(initial?: K) => { capture: () => () => boolean; setKey: (k: K) => void }
+      }
+    | undefined
+  const [taskResult, setTaskResult] = useState('idle')
+  const [activeLog, setActiveLog] = useState<string[]>([])
+  const [scope] = useState(() => ctx?.createScope?.('A'))
+
+  useEffect(() => {
+    return ctx?.onActiveChange?.((next) => {
+      setActiveLog((prev) => [...prev, String(next)])
+    })
+  }, [ctx])
+
+  const runCapturedTask = () => {
+    const isCurrent = ctx?.capture?.()
+    setTaskResult('captured:pending')
+    setTimeout(() => {
+      if (isCurrent && !isCurrent()) return
+      setTaskResult('captured:committed')
+    }, 450)
+  }
+
+  const runScopedTask = () => {
+    const isCurrent = scope?.capture()
+    setTaskResult('scoped:pending')
+    setTimeout(() => {
+      if (isCurrent && !isCurrent()) return
+      setTaskResult('scoped:committed')
+    }, 450)
+  }
+
+  const triggerScopeAba = () => {
+    scope?.setKey('B')
+    scope?.setKey('A')
+  }
+
   return (
     <div data-bridge-root="remote-react">
       <p data-testid="bridge-react-props">{`react-bridge-props:${JSON.stringify({ label: (props as any).label ?? '', nested: (props as any).nested ?? null })}`}</p>
       <p data-testid="bridge-react-route">{`route:${location.pathname}`}</p>
+      <p data-testid="bridge-task-result">{taskResult}</p>
+      <p data-testid="bridge-active-log">{activeLog.join(',')}</p>
       <nav>
         <button data-testid="bridge-react-go-about" onClick={() => navigate('/about')}>到 about 页</button>
         <button data-testid="bridge-react-go-home" onClick={() => navigate('/')}>到 home 页</button>
+        <button data-testid="start-captured-task" onClick={runCapturedTask}>启动 capture 任务</button>
+        <button data-testid="start-scoped-task" onClick={runScopedTask}>启动 scope 任务</button>
+        <button data-testid="scope-aba" onClick={triggerScopeAba}>scope A→B→A</button>
       </nav>
       <Routes>
         <Route path="/" element={<p data-testid="bridge-react-page">page:home</p>} />

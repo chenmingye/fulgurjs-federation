@@ -189,6 +189,12 @@ export default defineConfig({
       testMatch: /(^|\/)bridge-router-react\.spec\.ts$/,
       use: { baseURL: 'http://localhost:5106' },
     },
+    // 6.17.4+ 防白屏哨兵 / 诊断面板 / 折叠报错卡片 / 自动会话 / 激活态守卫 E2E
+    {
+      name: 'dev-inspect',
+      testMatch: /(^|\/)dev-inspect\.spec\.ts$/,
+      use: { baseURL: 'http://localhost:5105' },
+    },
   ],
   outputDir: './artifacts',
 })

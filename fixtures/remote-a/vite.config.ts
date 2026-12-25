@@ -24,6 +24,8 @@ export default defineConfig({
         './counter': './src/exposes/counter.ts',
         // 6.1.0 globalComponents：依赖全局注册组件的远程表单（setup 声明注册表）
         './FormGlobal': './src/exposes/FormGlobal.vue',
+        // 6.17.4+ renderErrorComponent: true 浏览器 E2E 回归（首次渲染抛错，重试恢复）
+        './BrokenRender': './src/exposes/BrokenRender.vue',
         // 5.3.0 桥接：Vue 子应用契约 + 故障注入 expose（BN01/BN02）
         './bridge': './src/bridge.ts',
  './bridge-routed': './src/bridge-routed.ts',

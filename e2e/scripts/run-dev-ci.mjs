@@ -173,7 +173,7 @@ async function main() {
             '--dir', 'e2e', 'exec', 'playwright', 'test',
             '--project=dev', '--project=fault', '--project=react-dev', '--project=react-fault',
             '--project=bridge-dev', '--project=bridge-fault', '--project=bridge-react-dev',
-            '--project=bridge-router-dev', '--project=bridge-router-react-dev',
+            '--project=bridge-router-dev', '--project=bridge-router-react-dev', '--project=dev-inspect',
             '--global-timeout=600000',
           ]
       exitCode = await runForeground('pnpm', pwArgs, { ...process.env, SKIP_DEV_SERVERS: '1' })

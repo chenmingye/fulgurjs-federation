@@ -19,10 +19,10 @@ function readProdPort(): number {
 const HOST = `http://localhost:${process.env.FULGURJS_PROD_PORT || readProdPort()}`
 
 test.describe('prod(NGINX): 远程消费 + shared 语义', () => {
-  test('构建产物完备：remoteEntry 稳定文件名 / manifest / init 注入 / gzip / 长缓存头', async ({ request }) => {
+  test('构建产物完备：remoteEntry 稳定文件名 / manifest / init 注入 / gzip / no-cache 协商缓存头', async ({ request }) => {
     const entry = await request.get(`${HOST}/remote-a/fulgurjs-remoteEntry.js`)
     expect(entry.status()).toBe(200)
-    expect(entry.headers()['cache-control']).toContain('immutable')
+    expect(entry.headers()['cache-control']).toContain('no-cache')
     expect(entry.headers()['access-control-allow-origin']).toBe('*')
 
     const manifest = await (await request.get(`${HOST}/remote-a/fulgurjs-manifest.json`)).json()
@@ -249,5 +249,57 @@ test.describe('prod(NGINX): auto-import 插件链（WP1）', () => {
 
     await shot(page, 'prod-auto-import-shared-instance')
     expect(consoleErrors).toEqual([])
+  })
+})
+
+/**
+ * GAP-07：远程 CSS 预加载 503 失败清理与恢复（真实 NGINX 生产产物）。
+ * 首次阻断 remote-a 的 StyledCard CSS → preloadRemote 不挂起、失败 <link> 被移除且 __FULGURJS_INFO__.errors 记录 MFU-007；
+ * 解除阻断后再次 preloadRemote → CSS 经 fulgurjs_retry=1 重新插入，切到 #/multi 后背景色真实生效。
+ */
+test.describe('prod(NGINX): 远程 CSS 预加载失败清理与重试恢复（GAP-07）', () => {
+  test('远程 CSS 首次 503 不阻断挂载并清理残留 link，解除后重试样式恢复生效', async ({ page }) => {
+    let blockCss = true
+    const cssUrls: string[] = []
+    await page.route(/\/remote-a\/assets\/.*\.css(\?.*)?$/, (route) => {
+      cssUrls.push(route.request().url())
+      if (blockCss) route.fulfill({ status: 503, body: '/* injected css 503 */' })
+      else route.continue()
+    })
+
+    await page.goto(`${HOST}/#/`)
+    await expect(page.getByTestId('load-btn')).toBeVisible()
+
+    // 1) 首次 CSS 503：preloadRemote 不挂起不抛错，记录 MFU-007，且失败 <link> 被移除不留尸体节点
+    await page.evaluate(async () => {
+      await (window as any).__FULGURJS_RUNTIME__.preloadRemote('remote-a/StyledCard')
+    })
+    expect(cssUrls.length).toBeGreaterThanOrEqual(1)
+    const errors = await page.evaluate(() => (window as any).__FULGURJS_INFO__?.errors ?? [])
+    expect(errors.some((e: any) => e.code === 'MFU-007')).toBe(true)
+    const danglingLinks = await page.evaluate(
+      () => document.querySelectorAll('link[rel="stylesheet"][href*="/remote-a/assets/"]').length,
+    )
+    expect(danglingLinks).toBe(0)
+
+    // 2) 解除阻断并再次 preloadRemote → 经 fulgurjs_retry=1 重新插入样式表且 link.sheet 加载成功
+    blockCss = false
+    await page.evaluate(async () => {
+      await (window as any).__FULGURJS_RUNTIME__.preloadRemote('remote-a/StyledCard')
+    })
+    expect(cssUrls.some((u) => u.includes('fulgurjs_retry=1'))).toBe(true)
+    const loadedSheet = await page.evaluate(() => {
+      const links = Array.from(document.querySelectorAll('link[rel="stylesheet"][href*="/remote-a/assets/"]')) as HTMLLinkElement[]
+      return links.some((link) => Boolean(link.sheet))
+    })
+    expect(loadedSheet).toBe(true)
+
+    // 3) 切到 #/multi 渲染 StyledCard → 样式真实生效（背景色 rgb(250, 240, 137)）
+    await page.goto(`${HOST}/#/multi`)
+    const card = page.getByTestId('slot-card').getByTestId('remote-card')
+    await expect(card).toBeVisible({ timeout: 15000 })
+    await expect.poll(() => card.evaluate((el) => getComputedStyle(el).backgroundColor), { timeout: 10000 }).toBe(
+      'rgb(250, 240, 137)',
+    )
   })
 })
