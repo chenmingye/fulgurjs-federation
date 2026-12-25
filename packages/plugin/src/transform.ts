@@ -137,11 +137,16 @@ export async function rewriteRuntimeEntryImports(code: string, exposeTarget: boo
  * cleanPath 已剥离 query（.vue 的 script 子请求 clean 后与主请求同路径，同样命中）。
  */
 export function isExposeTargetFile(cleanPath: string, root: string, exposes: { import: string }[]): boolean {
+  const normalizedClean = cleanPath.replace(/\\/g, '/')
+  const normalizedRoot = root.replace(/\\/g, '/').replace(/\/+$/, '')
   for (const e of exposes) {
-    const abs = path.resolve(root, e.import.replace(/^\.\//, ''))
-    if (cleanPath === abs) return true
+    const raw = e.import.replace(/\\/g, '/')
+    const abs = /^(?:\/|[A-Za-z]:\/)/.test(raw)
+      ? path.posix.normalize(raw)
+      : path.posix.normalize(`${normalizedRoot}/${raw.replace(/^\.\//, '')}`)
+    if (normalizedClean === abs) return true
     for (const ext of ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.vue']) {
-      if (cleanPath === abs + ext) return true
+      if (normalizedClean === abs + ext) return true
     }
   }
   return false

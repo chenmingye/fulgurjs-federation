@@ -928,9 +928,14 @@ export function federation(options: FederationOptions): Plugin[] {
     async transform(code, id) {
       if (!state.normalized) return null
       const clean = id.split('?')[0]
-      const isAppSource = clean.startsWith(state.normalized.root + path.sep) &&
-        !clean.includes(`${path.sep}node_modules${path.sep}`) &&
-        !clean.includes(`${path.sep}.vite${path.sep}`)
+      // Vite 在 Windows 下给 transform 传入正斜杠 id（D:/...），而 state.normalized.root
+      // 来自 path.resolve（D:\...）；两侧统一转成正斜杠后再判归属，避免 Windows 下
+      // MFU-019 运行时证据注入、入口改写与 runtime-proxy 改道全部静默跳过。
+      const cleanPosix = clean.replace(/\\/g, '/')
+      const rootPosix = state.normalized.root.replace(/\\/g, '/').replace(/\/+$/, '')
+      const isAppSource = cleanPosix.startsWith(rootPosix + '/') &&
+        !cleanPosix.includes('/node_modules/') &&
+        !cleanPosix.includes('/.vite/')
       // Production SFC compilation may export the component from a script subrequest.
       // Tag that actual default export as well; template/style requests carry no component.
       const evidence = isAppSource && clean.endsWith('.vue') && (!id.includes('?') || /[?&]type=script(?:&|$)/.test(id))

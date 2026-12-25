@@ -1,5 +1,10 @@
 # 当前发布说明
 
+## 6.17.7
+
+- **修复 Windows 平台下 `fulgurjs:vue-post` 与 `isExposeTargetFile` 路径分隔符不匹配问题**：Vite 在 Windows 下传给 `transform` 钩子的模块 `id` 使用正斜杠（`D:/...`），而配置归一化的 `root` 来自 `path.resolve`（反斜杠 `D:\...`）。此前直接使用 `path.sep` 比较导致 Windows 上 `isAppSource` 与 `isExposeTargetFile` 恒为 `false`，进而使 Windows 开发态的 `MFU-019` Vue 运行时双实例证据注入、入口改写与 `virtual:fulgurjs-runtime-proxy` 改道被跳过。现统一归一化为正斜杠后再判定，并由 Windows 真实 Chromium CI（19 项 E2E）与跨平台单测持续守护。
+- **五套官方模板版本同步**：同步全部 5 套正式模板共 12 个子应用依赖至 `6.17.7`。
+
 ## 6.17.6
 
 - **修复跨应用/跨构建产物 `FgError` 在宿主桥接边界被误包为 `MFU-016` 的问题**：`bridgeHostError` 除 `instanceof FgError` 外补充结构化 `FgError`（`name === 'FgError'` 且含字符串 `code`）识别，确保远程子应用侧抛出的 `MFU-034`（宿主未传 `routing`）等路由与联邦诊断码原样展示对应错误码与白话摘要，不再被二次包装成 `MFU-016`。

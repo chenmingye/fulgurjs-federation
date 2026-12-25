@@ -56,3 +56,36 @@ it('生产脚本子请求上的 SFC 默认导出也携带证据', async () => {
     expect(chunks.some(chunk => chunk.type === 'chunk' && chunk.code.includes('fulgurjs.vue-runtime') && chunk.code.includes('Object.defineProperty'))).toBe(true)
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
+
+it('Windows 反斜杠 root + Vite 正斜杠 id 下 fulgurjs:vue-post 与 isExposeTargetFile 仍正确命中', async () => {
+  const [{ federation }, { isExposeTargetFile }, path] = await Promise.all([
+    import('../src/index'),
+    import('../src/transform'),
+    import('node:path'),
+  ])
+  const winRoot = 'D:\\a\\fulgurjs-federation\\fixtures\\remote-b'
+  const posixId = 'D:/a/fulgurjs-federation/fixtures/remote-b/src/exposes/VueCheck.vue'
+  // 1) isExposeTargetFile 跨分隔符匹配
+  expect(isExposeTargetFile(posixId, winRoot, [{ import: './src/exposes/VueCheck.vue' }])).toBe(true)
+  // 2) fulgurjs:vue-post 在反斜杠 root + Vite 正斜杠 id 下正常注入 fulgurjs.vue-runtime 证据
+  const plugins = federation({
+    name: 'remote-b',
+    exposes: { './VueCheck': './src/exposes/VueCheck.vue' },
+    dts: false,
+  })
+  const main = plugins.find((p) => p.name === 'fulgurjs:core')!
+  const post = plugins.find((p) => p.name === 'fulgurjs:vue-post')!
+  ;(main.config as any)({ root: winRoot }, { command: 'serve', mode: 'development' })
+  ;(main.configResolved as any)({
+    root: winRoot,
+    command: 'serve',
+    base: '/',
+    build: { target: 'es2022', ssr: false },
+    plugins: [],
+    logger: { warn() {} },
+  })
+  const resolvedPosixId = `${path.resolve(winRoot).replace(/\\/g, '/')}/src/exposes/VueCheck.vue`
+  const sample = 'import { ref } from "vue"; const _sfc_main = {}; export default _sfc_main;'
+  const res = await (post.transform as any).call({ parse: parseAst }, sample, resolvedPosixId)
+  expect(res?.code).toContain('fulgurjs.vue-runtime')
+})
