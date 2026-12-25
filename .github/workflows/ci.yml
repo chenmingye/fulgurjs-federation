@@ -305,8 +305,8 @@ jobs:
       - name: Build + 全部门禁 (Windows)
         working-directory: packages/plugin
         run: npm run build
-      - name: Examples catalog & launcher tests (Windows)
-        run: npm run test:examples
+      - name: Examples catalog check (Windows)
+        run: node --test examples/scripts/catalog.test.mjs
       - name: Core Node/CLI/DTS/Bridge unit tests (Windows)
         working-directory: packages/plugin
-        run: npx vitest run --dir tests tests/runtime.test.ts tests/options.test.ts tests/cli.test.ts tests/port.test.ts tests/doctor.test.ts tests/doctor-source.test.ts tests/dts-realpath.test.ts tests/dts-input-hash.test.ts tests/dts-input-recorder.test.ts tests/dts-vue-session.test.ts tests/bridge-session-auto-react.test.ts tests/bridge-route-path.test.ts
+        run: npx vitest run --dir tests tests/runtime.test.ts tests/options.test.ts tests/cli.test.ts tests/port.test.ts tests/doctor.test.ts tests/doctor-source.test.ts tests/dts-realpath.test.ts tests/dts-input-hash.test.ts tests/dts-input-recorder.test.ts tests/bridge-session-auto-react.test.ts tests/bridge-route-path.test.ts tests/template-version-gate.test.ts

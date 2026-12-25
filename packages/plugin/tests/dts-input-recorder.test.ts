@@ -43,7 +43,7 @@ it('重复缺失目录只记录一次存在父级，文件存在查询仍逐次�
 it('当轮读取视图复用解析查询，但发布前校验仍拒绝新出现的候选文件', () => {
   const { root, sys, fileExists, inspect } = recorder(true)
   fs.mkdirSync(path.join(root, 'node_modules'))
-  fs.symlinkSync(path.resolve(__dirname, '../node_modules/typescript'), path.join(root, 'node_modules/typescript'), 'dir')
+  fs.symlinkSync(path.resolve(__dirname, '../node_modules/typescript'), path.join(root, 'node_modules/typescript'), process.platform === 'win32' ? 'junction' : 'dir')
   const file = path.join(root, 'model.ts')
   for (let i = 0; i < 1000; i++) expect(sys.fileExists(file)).toBe(false)
   expect(fileExists).toHaveBeenCalledTimes(1)
@@ -70,14 +70,14 @@ it('记录去重不隐藏同一轮中新建目录和优先解析文件', () => {
 })
 
 it('编译器实际读取过的声明允许相同文本重写，工具及未证明输入仍保留stat门禁',()=>{
-  const {root,sys,inspect}=recorder();fs.mkdirSync(path.join(root,'node_modules'));fs.symlinkSync(path.resolve(__dirname,'../node_modules/typescript'),path.join(root,'node_modules/typescript'),'dir')
+  const {root,sys,inspect}=recorder();fs.mkdirSync(path.join(root,'node_modules'));fs.symlinkSync(path.resolve(__dirname,'../node_modules/typescript'),path.join(root,'node_modules/typescript'),process.platform==='win32'?'junction':'dir')
   const file=path.join(root,'auto-imports.d.ts'),text='declare const GeneratedValue:string';fs.writeFileSync(file,text);expect(sys.readFile(file)).toBe(text);const before=fs.statSync(file);fs.writeFileSync(file,text);fs.utimesSync(file,before.atime,new Date(before.mtimeMs+2000))
   expect(inspect.snapshot.files[file].readHash).toBe(inspect.snapshot.files[file].hash);expect(validateTypesInputs(inspect.snapshot,root,true)).toBeNull()
   inspect.snapshot.runtimeTools.push(file);expect(validateTypesInputs(inspect.snapshot,root,true)).toContain('输入文件变化')
 })
 
 it('声明在同轮被读到不同内容，即使最后恢复也拒绝；最终文本变化同样拒绝',()=>{
-  const {root,sys,inspect}=recorder();fs.mkdirSync(path.join(root,'node_modules'));fs.symlinkSync(path.resolve(__dirname,'../node_modules/typescript'),path.join(root,'node_modules/typescript'),'dir')
+  const {root,sys,inspect}=recorder();fs.mkdirSync(path.join(root,'node_modules'));fs.symlinkSync(path.resolve(__dirname,'../node_modules/typescript'),path.join(root,'node_modules/typescript'),process.platform==='win32'?'junction':'dir')
   const file=path.join(root,'auto-imports.d.ts'),a='declare const GeneratedValue:string',b='declare const GeneratedValue:number';fs.writeFileSync(file,a);sys.readFile(file);fs.writeFileSync(file,b);sys.readFile(file);fs.writeFileSync(file,a);expect(inspect.changed()).toBe(true)
   expect(validateTypesInputs(inspect.snapshot,root,true)).not.toBeNull()
 })
@@ -85,7 +85,7 @@ it('声明在同轮被读到不同内容，即使最后恢复也拒绝；最终�
 it.each(['.d.ts', '.d.mts', '.d.cts'])('校验窗口内同内容重写%s仍可复用，读取证明与链接身份必须保持', extension => {
   const { root, sys, inspect } = recorder()
   fs.mkdirSync(path.join(root, 'node_modules'))
-  fs.symlinkSync(path.resolve(__dirname, '../node_modules/typescript'), path.join(root, 'node_modules/typescript'), 'dir')
+  fs.symlinkSync(path.resolve(__dirname, '../node_modules/typescript'), path.join(root, 'node_modules/typescript'), process.platform === 'win32' ? 'junction' : 'dir')
   const file = path.join(root, `auto-imports${extension}`)
   const text = 'declare const GeneratedValue: string'
   fs.writeFileSync(file, text)
@@ -110,7 +110,7 @@ it.each(['.d.ts', '.d.mts', '.d.cts'])('校验窗口内同内容重写%s仍可�
 it.each(['changed-declaration', 'runtime-tool', 'source', 'unproven-declaration'])('窗口内真实改动或未获声明豁免的输入仍拒绝：%s', kind => {
   const { root, sys, inspect } = recorder()
   fs.mkdirSync(path.join(root, 'node_modules'))
-  fs.symlinkSync(path.resolve(__dirname, '../node_modules/typescript'), path.join(root, 'node_modules/typescript'), 'dir')
+  fs.symlinkSync(path.resolve(__dirname, '../node_modules/typescript'), path.join(root, 'node_modules/typescript'), process.platform === 'win32' ? 'junction' : 'dir')
   const file = path.join(root, kind === 'source' ? 'source.ts' : 'auto-imports.d.ts')
   const text = 'declare const GeneratedValue: string'
   fs.writeFileSync(file, text)
