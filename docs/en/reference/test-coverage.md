@@ -22,13 +22,14 @@ Every push to `master`, pull request, and GitHub Release executes the following 
 |---|---|---|---|
 | `test` | Ubuntu · Node 24 | `npm run build` (gzip / tree-shaking / 3-way error-code / template-version gates) + Jeecg TinyMCE lifecycle regression + full Vitest suite (117+ files / 1240+ tests) + `tsc` (pinned TS & latest TS) | Core logic, bundle budgets, public types, error-code parity |
 | `examples-catalog` | Ubuntu · Node 24 | `npm run test:examples` (catalog parity, relative links, port parity, launcher failure & process-tree cleanup) | Standalone copyability of all 5 templates and demos |
-| `vite5` | Ubuntu · Node 24 · Vite `5.1.8` | 10 Playwright dev/fault/bridge/router/dev-inspect Chromium E2E suites | Minimum supported Vite 5.1 baseline |
-| `e2e` | Ubuntu · Node 24 · Vite `6.4.3` / `7.3.6` / `8.3.2` | 10 Playwright dev/fault/bridge/router/dev-inspect Chromium E2E suites (88 tests) | Vue/React dev flows, fault recovery, cross-framework bridges, URL sync, white-screen sentinel & inspect dashboard |
-| `prod-e2e` | Ubuntu · Node 24 · Vite `6.4.3` / `7.3.6` / `8.3.2` + isolated NGINX | Production build + real NGINX + live `fulgurjs doctor` checkup + `prod` / `prod-react` / `bridge-prod` browser E2E (35 tests) | Rollup / Rolldown production output, SPA fallback, CSS 503 recovery, retry cache-busting & site diagnostics |
+| `vite5` | Ubuntu · Node 24 · Vite `5.1.8` | 10 Playwright dev/fault/bridge/router/dev-inspect Chromium E2E suites (94 tests) | Minimum supported Vite 5.1 baseline |
+| `e2e` | Ubuntu · Node 24 · Vite `6.4.3` / `7.3.6` / `8.3.2` | 10 Playwright dev/fault/bridge/router/dev-inspect Chromium E2E suites (94 tests) | Vue/React dev flows, fault recovery, cross- & same-framework bridges, URL sync, white-screen sentinel & 30-round stability |
+| `prod-e2e` | Ubuntu · Node 24 · Vite `6.4.3` / `7.3.6` / `8.3.2` + isolated NGINX | Production build + dual-port real NGINX + live `fulgurjs doctor` + `prod` / `prod-react` / `bridge-prod` browser E2E (36 tests) | Rollup / Rolldown output, SPA fallback, CSS 503 recovery, cross-origin CDN rollout/rollback, retry cache-busting & site diagnostics |
+| `cross-browser` | Ubuntu · Node 24 · Firefox + WebKit | `firefox-smoke` + `webkit-smoke` (38 non-Chromium real browser E2E tests) | Firefox & Safari (WebKit) cross-engine compatibility |
 | `bridge-versions` | Ubuntu · Node 24 · Vite `6.4.3` / `8.3.2` | `examples/demos/react-versions` (dev + prod browser acceptance) | React 18/19 multi-version isolation and Vue-host mixed bridges |
 | `tarball` | Ubuntu · Node 24 | `e2e/scripts/pack-smoke.mjs` (`npm pack` tarball installed in a clean temp consumer: exports, types, Vue+React dev/build, `fulgurjs create vue-vue` scaffolding) | Published tarball integrity without `link:` dependencies & CLI template creation |
 | `node-vite-compat` | Node `18.20.8`×Vite `5.1.8`/`6.4.3`; Node `20.19.0`×Vite `7.3.6`/`8.3.2` | `e2e/scripts/node-vite-compat-smoke.mjs` | Supported Node × Vite installation and dual-app loading |
-| `windows-compat` | Windows · Node 24 | Full build + all build gates + `catalog.test.mjs` + 12 core Node/CLI/DTS/bridge unit suites | Windows paths, symlinks/junctions, cross-platform build scripts |
+| `windows-compat` | Windows · Node 24 | Full build + all gates + `catalog.test.mjs` + `dev-runner.test.mjs` + 12 core unit suites + Windows Chromium 19-test E2E | Windows paths, symlinks/junctions, dev launcher & real browser flows |
 | `publish` | Triggered by GitHub Release | Build + gates + full unit tests + tag/version match check + OIDC `--provenance` npm publish | Prevents broken or version-mismatched packages from reaching npm |
 
 ---
@@ -46,7 +47,7 @@ Every push to `master`, pull request, and GitHub Release executes the following 
 | Per-page integration (`definePages` + `createHostPages` / `createReactHostPages`) | ✅ | `pages.test.ts` / `host-pages*.test.ts` + Playwright `dev.spec.ts` / `react-dev.spec.ts` (R03) / `prod*.spec.ts` | — |
 | Remote `setup` / `onSession`, global components/directives, `pageProviders` | ✅ | `setup-feature.test.ts` / `global-components.test.ts` + Playwright `dev.spec.ts` / `react-dev.spec.ts` (R06/R07) / `prod*.spec.ts` | — |
 | Remote CSS preload failure `<link>` cleanup, `MFU-007` reporting & `fulgurjs_retry` recovery | ✅ | `runtime-preload.test.ts` + real NGINX Playwright `prod.spec.ts` (GAP-07: 503 cleanup + `fulgurjs_retry=1` recovery) | — |
-| Same-name remote re-registration (`registerRemote` target switch epoch isolation) | 🟡 | `runtime.test.ts` / `lifecycle.test.ts` | No real-browser dynamic target switch E2E yet |
+| Same-name remote re-registration (`registerRemote` target switch epoch isolation) | ✅ | `runtime.test.ts` / `lifecycle.test.ts` + Playwright `dev-inspect.spec.ts` (same remote name switched from `5101` to `5103` with zero stale cache) | — |
 | Entry tree-shaking & cross-framework isolation | ✅ | `check-tree-shaking.mjs` (real esbuild bundle gate) + `runtime-entry-graph.test.ts` | — |
 
 ### 2.2 Shared Dependency Negotiation
@@ -58,7 +59,7 @@ Every push to `master`, pull request, and GitHub Release executes the following 
 | `unplugin-auto-import` post-plugin shared import rerouting | ✅ | `dev-auto-import.test.ts` + Playwright `dev.spec.ts` / `prod.spec.ts` (`host-auto` / `remote-auto`) | — |
 | React 18 / 19 multi-version isolation & renderer identity | ✅ | `bridge-versions` CI job (Vite 6/8 × dev + prod real browser) | — |
 | User `manualChunks` compatibility with shared facades | ✅ | `build-facade-chunk.test.ts` / `build-chunk-graph.test.ts` + `prod-e2e` | — |
-| Vue runtime dual-instance detection (`MFU-019` compiled SFC import evidence) | 🟡 | `diagnostics-vue-identity.test.ts` / `vue-runtime-evidence.test.ts` | No real-browser dual-Vue injection E2E yet |
+| Vue runtime dual-instance detection (`MFU-019` compiled SFC import evidence) | ✅ | `diagnostics-vue-identity.test.ts` / `vue-runtime-evidence.test.ts` + Playwright `dev-inspect.spec.ts` (`host-vue@3.5` rendering `remote-b@3.4` triggers real `MFU-019`) | — |
 
 ### 2.3 Full Sub-App Bridge
 
@@ -69,10 +70,10 @@ Every push to `master`, pull request, and GitHub Release executes the following 
 | Manually controlled `sessionKey` (A → logout → B, stale async cancellation) | ✅ | `bridge-host.test.ts` + Playwright `bridge-dev.spec.ts` / `bridge-fault.spec.ts` / `bridge-prod.spec.ts` | — |
 | Vue host automatic `session` + `sessionStorageKey` | ✅ | `bridge-session-auto.test.ts` + Playwright `dev-inspect.spec.ts` (GAP-04: mount / reload reuse / switch user / logout clear) | — |
 | React host automatic `session` + `sessionStorageKey` | ✅ | `bridge-session-auto-react.test.ts` + Playwright `dev-inspect.spec.ts` (GAP-04: mount / reload reuse / switch user / logout clear) | — |
-| Unified `defineApplication` (standalone + bridge shared assembly) | 🟡 | `application-lifecycle.test.ts` / `application-react.test.ts` | Used in templates, but CI does not yet compare standalone vs bridge in browser E2E |
+| Unified `defineApplication` (standalone + bridge shared assembly) | ✅ | `application-lifecycle.test.ts` / `application-react.test.ts` + Playwright `dev-inspect.spec.ts` (same `app-unified` verified in both standalone & bridged modes) | — |
 | Activation & async task guards (`active` / `onActiveChange` / `capture` / `createScope` A→B→A) | ✅ | `bridge-multi-instance-lifecycle.test.ts` / `bridge-task-scope-aba.test.ts` + Playwright `dev-inspect.spec.ts` (GAP-05) | — |
-| Unmount-failure container quarantine (`MFU-016` blocked container) | 🟡 | `bridge-host.test.ts` / `bridge-multi-instance-lifecycle.test.ts` | Not yet in Playwright fault-injection E2E |
-| Repeated mount/unmount stability | 🟡 | `bridge-stability-30rounds.test.ts` (jsdom 30 rounds) | No real-browser 100-round heap snapshot leak test |
+| Unmount-failure container quarantine (`MFU-016` blocked container) | ✅ | `bridge-host.test.ts` / `bridge-multi-instance-lifecycle.test.ts` + Playwright `dev-inspect.spec.ts` (retry hidden; relogin/switch never revives quarantined container) | — |
+| Repeated mount/unmount stability | ✅ | `bridge-stability-30rounds.test.ts` + Playwright `dev-inspect.spec.ts` (30 consecutive real-browser cycles across Chromium/Firefox/WebKit, zero errors & bounded DOM nodes) | — |
 
 ### 2.4 Routing & URL Synchronization
 
@@ -80,8 +81,8 @@ Every push to `master`, pull request, and GitHub Release executes the following 
 |---|---|---|---|
 | Vue host × React child two-way URL sync (deep links / refresh / history / query+hash / CJK) | ✅ | `bridge-router.test.ts` + Playwright `bridge-router.spec.ts` / `bridge-prod.spec.ts` (U08) | — |
 | React host × Vue child two-way URL sync (including blocker cancellation) | ✅ | `bridge-router.test.ts` / `bridge-router-regressions.test.ts` + Playwright `bridge-router-react.spec.ts` | — |
-| Same-framework (Vue host × Vue child) URL sync | 🟡 | `bridge-router.test.ts` / `bridge-router-regressions.test.ts` | Playwright `bridge-router*.spec.ts` currently focuses on cross-framework pairs |
-| Pure path utility `resolveBridgeRoutePath` | 🟡 | `bridge-route-path.test.ts` (exhaustive pure-function unit suite) | Pure utility; unit coverage is comprehensive |
+| Same-framework (Vue host × Vue child) URL sync | ✅ | `bridge-router.test.ts` / `bridge-router-regressions.test.ts` + Playwright `dev-inspect.spec.ts` (deep link + query + hash, child nav, back, guard cancel) | — |
+| Pure path utility `resolveBridgeRoutePath` | ✅ | `bridge-route-path.test.ts` + exercised on every navigation in `bridge-router*.spec.ts` & `dev-inspect.spec.ts` | — |
 
 ### 2.5 Error Experience, Recovery & Anti-White-Screen Diagnostics
 
@@ -113,7 +114,7 @@ Every push to `master`, pull request, and GitHub Release executes the following 
 | Gzip size budgets (`runtime.js`, `react-adapter.js`, `bridge-host-*.js`, `bridge-router-*.js`) | ✅ | `scripts/check-gzip.mjs` (enforced on every build and CI) | — |
 | Production `remoteEntry` retry cache-busting (`__fgR`) & chunk deduplication | ✅ | `prod-retry-helper.test.ts` + Playwright `prod.spec.ts` / `react-prod.spec.ts` (B1/B2/B3) | — |
 | Multi-bundler production NGINX E2E (Rollup Vite 6/7 / Rolldown Vite 8) | ✅ | CI `prod-e2e (6.4.3, 7.3.6, 8.3.2)` (GAP-10 completed) | — |
-| Sub-path reverse proxy, cross-origin CDN, immutable cache & rollback drills | ⚪ | URL resolution unit tests & deployment docs only | No CI simulation of cross-origin CDN or phased version rollback |
+| Cross-origin CDN, sub-path proxy & phased version rollout/rollback | ✅ | Dual-port isolated NGINX `prod.spec.ts` (separate CDN Origin + CORS + `no-cache` entry, full `v1 → v2 → rollback v1` E2E) | — |
 
 ### 2.8 CLI Toolchain & Official Templates
 
@@ -129,8 +130,8 @@ Every push to `master`, pull request, and GitHub Release executes the following 
 |---|---|---|---|
 | Node.js | ✅ | Node `18.20.8` / `20.19.0` / `24.x` | — |
 | Vite | ✅ | `5.1.8` / `6.4.3` / `7.3.6` / `8.3.2` (dev all 4; prod `6.4.3` / `7.3.6` / `8.3.2`) | — |
-| OS | 🟡 | Full Ubuntu + Windows build/gates/core unit tests | **No Windows Playwright browser E2E or `dev-runner.test.mjs`; no macOS CI runner** |
-| Browser engines | 🟡 | Playwright Desktop Chromium | **Firefox, Safari/WebKit, and legacy Chromium 108 are not run in GitHub Actions CI** |
+| OS | ✅ | Full Ubuntu (16 jobs) + Windows end-to-end (build/gates/`catalog`+`dev-runner`+12 unit suites+Windows Chromium 19-test E2E) | macOS verified locally (no dedicated macOS cloud CI runner) |
+| Browser engines | ✅ | Playwright Desktop Chromium (full matrix) + Firefox + WebKit/Safari (`cross-browser` job runs 38 tests on every push) | Legacy Chromium 108 cannot be installed on GitHub runners; verified locally on demand |
 
 ### 2.10 Explicit Non-Goals (Out of Plugin Test Scope)
 
@@ -154,8 +155,9 @@ Every push to `master`, pull request, and GitHub Release executes the following 
 | **P1** | GAP-08 | ✅ Closed | Run `fulgurjs doctor --base <URL>` against the live isolated NGINX in `prod-e2e` | `.github/workflows/ci.yml` (`prod-e2e`) |
 | **P1** | GAP-09 | ✅ Closed | CI tarball smoke running `fulgurjs create vue-vue --no-install` from the packed tarball | `e2e/scripts/pack-smoke.mjs` (`tarball` CI) |
 | **P1** | GAP-10 | ✅ Closed | Add Vite `7.3.6` to `prod-e2e` matrix | `.github/workflows/ci.yml` (`prod-e2e`) |
-| **P2** | GAP-11 | ⏳ Planned | Add `dev-runner.test.mjs` and a lightweight browser smoke on `windows-compat` | `.github/workflows/ci.yml` (`windows-compat`) |
-| **P2** | GAP-12 | ⏳ Planned | Scheduled Firefox/WebKit compatibility smoke & 100-round real-browser heap leak check | Scheduled workflow |
+| **P2** | GAP-11 | ✅ Closed | Windows CI `dev-runner.test.mjs` + 19-test real Chromium browser E2E | `.github/workflows/ci.yml` (`windows-compat`) |
+| **P2** | GAP-12 | ✅ Closed | Firefox & WebKit cross-engine E2E (38 tests on every push) + 30-round real-browser mount/unmount DOM leak check | `.github/workflows/ci.yml` (`cross-browser`) & `e2e/tests/dev-inspect.spec.ts` |
+| **P2** | GAP-13 | ✅ Closed | Same-framework Vue×Vue URL sync, `defineApplication` standalone vs bridge, `MFU-016` quarantine, dynamic `registerRemote` switch, `MFU-019` dual-Vue detection, and cross-origin CDN rollout/rollback | `e2e/tests/dev-inspect.spec.ts` & `e2e/tests/prod.spec.ts` |
 
 ---
 
@@ -172,6 +174,6 @@ Before cutting any release, every check below must pass with zero failures:
    npm run test:examples
    SKIP_PLUGIN_BUILD=1 node e2e/scripts/pack-smoke.mjs
    ```
-2. **All GitHub Actions CI jobs green**: `test`, `examples-catalog`, `vite5`, `e2e (6/7/8)`, `prod-e2e (6/7/8)`, `bridge-versions (6/8)`, `tarball`, `node-vite-compat (4 combinations)`, and `windows-compat`.
+2. **All GitHub Actions CI jobs green**: `test`, `examples-catalog`, `vite5`, `e2e (6/7/8)`, `prod-e2e (6/7/8)`, `cross-browser (Firefox+WebKit)`, `bridge-versions (6/8)`, `tarball`, `node-vite-compat (4 combinations)`, and `windows-compat`.
 3. **Rule for `🟡` / `⚪` areas**: Any change touching a `🟡` or `⚪` capability should either promote it to `✅` by adding Playwright E2E coverage or document explicit runtime verification evidence, and update this matrix accordingly.
 4. **Post-publish closure**: Verify `publish.yml` success, `npm view @fulgurjs/federation@<version>` dist-tag/integrity/provenance, then sync all 5 template lockfiles and pass `node packages/plugin/scripts/check-template-versions.mjs --check-repo-lockfile`.

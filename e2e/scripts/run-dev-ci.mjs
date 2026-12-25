@@ -7,12 +7,14 @@
  */
 import fs from 'node:fs'
 import net from 'node:net'
+import os from 'node:os'
 import path from 'node:path'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
+const isWin = process.platform === 'win32'
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
-const logDir = process.env.FULGURJS_CI_LOG_DIR || '/tmp/fulgurjs-ci-dev'
+const logDir = process.env.FULGURJS_CI_LOG_DIR || path.join(os.tmpdir(), 'fulgurjs-ci-dev')
 
 const DEFAULT_APPS = [
   { name: 'remote-a', port: 5101 },
@@ -30,6 +32,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 function killProcessGroup(pid, signal) {
   if (!pid || pid <= 0) return
+  if (isWin) {
+    spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' })
+    return
+  }
   try {
     process.kill(-pid, signal)
   } catch (e) {
@@ -89,7 +95,7 @@ async function waitForUrl(url, child, name, timeoutSec = 90) {
 
 function runForeground(cmd, args, env = process.env) {
   return new Promise((resolve, reject) => {
-    const p = spawn(cmd, args, { cwd: rootDir, env, stdio: 'inherit' })
+    const p = spawn(cmd, args, { cwd: rootDir, env, stdio: 'inherit', shell: isWin && cmd === 'pnpm' })
     p.on('error', reject)
     p.on('close', (code, signal) => {
       if (signal) resolve(signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 1)
@@ -138,7 +144,7 @@ async function main() {
       const child = spawn(
         'pnpm',
         ['--dir', `fixtures/${app.name}`, 'exec', 'vite', '--port', String(app.port), '--strictPort'],
-        { cwd: rootDir, detached: true, stdio: ['ignore', logFd, logFd] },
+        { cwd: rootDir, detached: !isWin, shell: isWin, stdio: ['ignore', logFd, logFd] },
       )
       fs.closeSync(logFd)
       children.push(child)

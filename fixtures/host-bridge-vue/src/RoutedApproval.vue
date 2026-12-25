@@ -19,12 +19,13 @@ const router = (globalThis as any).__HOST_ROUTER__
 const params = new URLSearchParams(window.location.search)
 const routedOn = params.get('routed') === '1'
 const specName = params.get('spec') === 'bridge' ? 'bridge' : 'bridge-routed'
+const childRemote = params.get('child') === 'vue' ? 'remote-a' : 'remote-react'
 
 // 端口单例（模块级一次创建）
 const navigation = createVueBridgeNavigation(router)
 const routing: BridgeHostRouting = { basePath: '/approval', navigation }
 
-const RemoteReactRouted = createVueBridgeApp(`remote-react/${specName}`, {
+const RemoteReactRouted = createVueBridgeApp(`${childRemote}/${specName}`, {
   retries: 0,
   getContext: () => getLatestHostContext(),
 })

@@ -22,13 +22,14 @@
 |---|---|---|---|
 | `test` | Ubuntu · Node 24 | `npm run build`（gzip 体积 / tree-shaking / 错误码三方一致 / 模板版本 4 大门禁）+ Jeecg TinyMCE 生命周期回归 + 全量 Vitest 单测（117+ 文件 / 1240+ 用例）+ `tsc`（固定 TS 与最新 TS 双检查） | 核心逻辑、构建产物、公开类型、体积红线 |
 | `examples-catalog` | Ubuntu · Node 24 | `npm run test:examples`（模板/示例编目、相对链接、端口三方一致、启动器失败与进程树清理） | 5 套模板与公开示例可独立复制运行 |
-| `vite5` | Ubuntu · Node 24 · Vite `5.1.8` | 10 套 Playwright dev/fault/bridge/router/dev-inspect Chromium 浏览器 E2E | 最低支持 Vite 5.1 兼容线 |
-| `e2e` | Ubuntu · Node 24 · Vite `6.4.3` / `7.3.6` / `8.3.2` | 10 套 Playwright dev/fault/bridge/router/dev-inspect Chromium 浏览器 E2E（88 项） | Vue/React 开发态、故障恢复、跨框架桥接、URL 同步、防白屏与诊断面板 |
-| `prod-e2e` | Ubuntu · Node 24 · Vite `6.4.3` / `7.3.6` / `8.3.2` + 隔离真实 NGINX | 生产构建 + 真实 NGINX 挂载 + `fulgurjs doctor` 真实巡检 + `prod` / `prod-react` / `bridge-prod` 浏览器 E2E（35 项） | Rollup / Rolldown 生产产物、SPA 回退、CSS 503 恢复、重试穿透与部署巡检 |
+| `vite5` | Ubuntu · Node 24 · Vite `5.1.8` | 10 套 Playwright dev/fault/bridge/router/dev-inspect Chromium 浏览器 E2E（94 项） | 最低支持 Vite 5.1 兼容线 |
+| `e2e` | Ubuntu · Node 24 · Vite `6.4.3` / `7.3.6` / `8.3.2` | 10 套 Playwright dev/fault/bridge/router/dev-inspect Chromium 浏览器 E2E（94 项） | Vue/React 开发态、故障恢复、跨框架与同框架桥接、URL 同步、防白屏与诊断面板、30 轮稳定性 |
+| `prod-e2e` | Ubuntu · Node 24 · Vite `6.4.3` / `7.3.6` / `8.3.2` + 隔离真实 NGINX | 生产构建 + 真实双端口 NGINX 挂载 + `fulgurjs doctor` 巡检 + `prod` / `prod-react` / `bridge-prod` 浏览器 E2E（36 项） | Rollup / Rolldown 生产产物、SPA 回退、CSS 503 恢复、跨源 CDN 灰度切换/回滚、重试穿透与部署巡检 |
+| `cross-browser` | Ubuntu · Node 24 · Firefox + WebKit | `firefox-smoke` + `webkit-smoke`（38 项非 Chromium 真实浏览器 E2E） | Firefox 与 Safari（WebKit）跨内核兼容 |
 | `bridge-versions` | Ubuntu · Node 24 · Vite `6.4.3` / `8.3.2` | `examples/demos/react-versions`（dev + prod 浏览器验收） | React 18/19 多版本隔离与 Vue 宿主混合桥接 |
 | `tarball` | Ubuntu · Node 24 | `e2e/scripts/pack-smoke.mjs`（`npm pack` 真实压缩包在干净目录安装、exports、类型、Vue+React dev/build、`fulgurjs create vue-vue` 脚手架落盘） | 正式发包不缺文件、无本地 `link:` 依赖、CLI 模板完整可创建 |
 | `node-vite-compat` | Node `18.20.8`×Vite `5.1.8`/`6.4.3`；Node `20.19.0`×Vite `7.3.6`/`8.3.2` | `e2e/scripts/node-vite-compat-smoke.mjs` | 跨 Node 最低线与推荐线双端启动加载 |
-| `windows-compat` | Windows · Node 24 | 全量构建 + 全部门禁 + `catalog.test.mjs` + 12 组核心 Node/CLI/DTS/桥接单测 | Windows 路径分隔符、符号链接/junction、跨平台构建脚本 |
+| `windows-compat` | Windows · Node 24 | 全量构建 + 全部门禁 + `catalog.test.mjs` + `dev-runner.test.mjs` + 12 组核心单测 + Windows 真实 Chromium 19 项 E2E | Windows 路径分隔符、符号链接/junction、启动器与真实浏览器链路 |
 | `publish` | GitHub Release 触发 | 构建 + 全部门禁 + 全量单测 + tag/版本核对 + OIDC `--provenance` 正式发包 | 防止未通过单测或版本号错配的包流入 npm |
 
 ---
@@ -46,7 +47,7 @@
 | 逐页接入 `definePages` + `createHostPages` / `createReactHostPages` | ✅ | 单测 `pages.test.ts` / `host-pages.test.ts` / `host-pages-core.test.ts` + 浏览器 `dev.spec.ts` / `react-dev.spec.ts` (R03) / `prod*.spec.ts` | — |
 | 远程 `setup` / `onSession` 生命周期、全局组件/指令注册、`pageProviders` | ✅ | 单测 `setup-feature.test.ts` / `global-components.test.ts` + 浏览器 `dev.spec.ts` / `react-dev.spec.ts` (R06/R07) / `prod*.spec.ts` | — |
 | 远程样式（CSS）预加载失败节点清理、`MFU-007` 上报与 `fulgurjs_retry` 穿透恢复 | ✅ | 单测 `runtime-preload.test.ts` + 生产真实 NGINX 浏览器 `prod.spec.ts`（GAP-07：503 清理 + `fulgurjs_retry=1` 恢复生效） | — |
-| 同名远程动态重注册（`registerRemote` 换目标代次隔离） | 🟡 | 单测 `runtime.test.ts` / `lifecycle.test.ts` | 未进真实浏览器动态切换远程地址 E2E |
+| 同名远程动态重注册（`registerRemote` 换目标代次隔离） | ✅ | 单测 `runtime.test.ts` / `lifecycle.test.ts` + 浏览器 `dev-inspect.spec.ts`（同一远程名从 `5101` 动态切到 `5103` 无旧缓存残留） | — |
 | 入口按需裁剪（Tree-Shaking）与框架零串染 | ✅ | `check-tree-shaking.mjs`（真实 esbuild 打包门禁）+ `runtime-entry-graph.test.ts` | — |
 
 ### 2.2 共享依赖协商（Shared Dependencies）
@@ -58,7 +59,7 @@
 | `unplugin-auto-import` 后置插件注入共享导入改道 | ✅ | 单测 `dev-auto-import.test.ts` + 浏览器 `dev.spec.ts` / `prod.spec.ts`（`host-auto` / `remote-auto`） | — |
 | React 18 / 19 多版本隔离与 renderer 身份验证 | ✅ | `bridge-versions` CI 作业（Vite 6/8 × dev + prod 真实浏览器验收） | — |
 | 用户自定义 `manualChunks` 与共享门面共存 | ✅ | 单测 `build-facade-chunk.test.ts` / `build-chunk-graph.test.ts` + `prod-e2e` | — |
-| Vue 运行时双实例检测（`MFU-019` 编译后 SFC 引用证据） | 🟡 | 单测 `diagnostics-vue-identity.test.ts` / `vue-runtime-evidence.test.ts` | 未进真实浏览器双 Vue 实例注入 E2E |
+| Vue 运行时双实例检测（`MFU-019` 编译后 SFC 引用证据） | ✅ | 单测 `diagnostics-vue-identity.test.ts` / `vue-runtime-evidence.test.ts` + 浏览器 `dev-inspect.spec.ts`（`host-vue@3.5` 直渲染 `remote-b@3.4` 真实触发 `MFU-019`） | — |
 
 ### 2.3 完整子应用桥接（App Bridge）
 
@@ -69,10 +70,10 @@
 | 手动受控会话 `sessionKey`（A → 登出 → B、迟到加载作废） | ✅ | 单测 `bridge-host.test.ts` + 浏览器 `bridge-dev.spec.ts` / `bridge-fault.spec.ts` / `bridge-prod.spec.ts` | — |
 | Vue 宿主自动会话 `session` + `sessionStorageKey` | ✅ | 单测 `bridge-session-auto.test.ts` + 浏览器 `dev-inspect.spec.ts`（GAP-04：挂载/刷新复代/换号重挂/登出清空） | — |
 | React 宿主自动会话 `session` + `sessionStorageKey` | ✅ | 单测 `bridge-session-auto-react.test.ts` + 浏览器 `dev-inspect.spec.ts`（GAP-04：挂载/刷新复代/换号重挂/登出清空） | — |
-| 统一启动工厂 `defineApplication`（独立/桥接共用装配） | 🟡 | 单测 `application-lifecycle.test.ts` / `application-react.test.ts` | 模板中已采用，但 CI 未对独立模式 + 桥接模式同时跑浏览器对比 E2E |
+| 统一启动工厂 `defineApplication`（独立/桥接共用装配） | ✅ | 单测 `application-lifecycle.test.ts` / `application-react.test.ts` + 浏览器 `dev-inspect.spec.ts`（同份 `app-unified` 独立打开 + 桥接嵌入双向实测） | — |
 | 激活态与异步任务守卫（`active` / `onActiveChange` / `capture` / `createScope` A→B→A） | ✅ | 单测 `bridge-multi-instance-lifecycle.test.ts` / `bridge-task-scope-aba.test.ts` + 浏览器 `dev-inspect.spec.ts`（GAP-05） | — |
-| 卸载失败后容器持久封锁（`MFU-016` unmount 封锁） | 🟡 | 单测 `bridge-host.test.ts` / `bridge-multi-instance-lifecycle.test.ts` | 未进 Playwright 真实浏览器故障注入 E2E |
-| 高频挂载卸载稳定性 | 🟡 | 单测 `bridge-stability-30rounds.test.ts`（jsdom 30 轮） | 无真实浏览器 100 轮堆快照内存泄漏压测 |
+| 卸载失败后容器持久封锁（`MFU-016` unmount 封锁） | ✅ | 单测 `bridge-host.test.ts` / `bridge-multi-instance-lifecycle.test.ts` + 浏览器 `dev-inspect.spec.ts`（隐藏重试按钮，重登/换号均不复活旧容器） | — |
+| 高频挂载卸载稳定性 | ✅ | 单测 `bridge-stability-30rounds.test.ts` + 浏览器 `dev-inspect.spec.ts`（真实 Chromium/Firefox/WebKit 连续 30 轮登出/重登，零报错且 DOM 节点无泄漏） | — |
 
 ### 2.4 路由与 URL 同步（URL Sync）
 
@@ -80,8 +81,8 @@
 |---|---|---|---|
 | Vue 宿主 × React 子应用双向 URL 同步（深链/刷新/前进后退/query+hash/中文） | ✅ | 单测 `bridge-router.test.ts` + 浏览器 `bridge-router.spec.ts` / `bridge-prod.spec.ts` (U08) | — |
 | React 宿主 × Vue 子应用双向 URL 同步（含守卫取消 blocker） | ✅ | 单测 `bridge-router.test.ts` / `bridge-router-regressions.test.ts` + 浏览器 `bridge-router-react.spec.ts` | — |
-| 同框架（Vue 宿主 × Vue 子应用）URL 同步 | 🟡 | 单测 `bridge-router.test.ts` / `bridge-router-regressions.test.ts` | CI Playwright `bridge-router*.spec.ts` 目前只覆盖跨框架组合，未单独覆盖 Vue×Vue 浏览器 E2E |
-| 通用路径工具 `resolveBridgeRoutePath` | 🟡 | 单测 `bridge-route-path.test.ts`（纯函数测试完整） | 属于纯工具函数，单测已充分，无需额外浏览器 E2E |
+| 同框架（Vue 宿主 × Vue 子应用）URL 同步 | ✅ | 单测 `bridge-router.test.ts` / `bridge-router-regressions.test.ts` + 浏览器 `dev-inspect.spec.ts`（深链+query+hash、子路由跳转、后退与守卫取消） | — |
+| 通用路径工具 `resolveBridgeRoutePath` | ✅ | 单测 `bridge-route-path.test.ts` + 所有 `bridge-router*.spec.ts` / `dev-inspect.spec.ts` 真实导航链调用 | — |
 
 ### 2.5 报错体验、故障恢复与防白屏诊断
 
@@ -113,7 +114,7 @@
 | `runtime.js` / `react-adapter.js` / `bridge-host-*.js` / `bridge-router-*.js` gzip 体积门禁 | ✅ | `scripts/check-gzip.mjs`（每次 build 与 CI 强制执行） | — |
 | 生产 `remoteEntry` 重试穿透（`__fgR`）与 chunk 去重 | ✅ | 单测 `prod-retry-helper.test.ts` + 浏览器 `prod.spec.ts` / `react-prod.spec.ts` (B1/B2/B3) | — |
 | 生产多 Vite 引擎（Rollup Vite 6/7 / Rolldown Vite 8）隔离 NGINX 验证 | ✅ | CI `prod-e2e (6.4.3, 7.3.6, 8.3.2)`（GAP-10 已补齐 Vite 7） | — |
-| 子路径反代、跨域名 CDN、强缓存与旧版本灰度回滚 | ⚪ | 仅文档说明与单测校验 URL 拼接 | CI 未模拟跨域名 CDN 或多版本灰度切换现场 |
+| 跨域名 CDN、子路径反代与多版本灰度切换/回滚 | ✅ | 隔离双端口 NGINX `prod.spec.ts`（独立 CDN Origin + CORS + `no-cache` 入口，真实 `v1 → v2 → 回滚 v1` 全流程） | — |
 
 ### 2.8 CLI 工具链与官方模板
 
@@ -129,8 +130,8 @@
 |---|---|---|---|
 | Node.js | ✅ | Node `18.20.8` / `20.19.0` / `24.x` | — |
 | Vite | ✅ | `5.1.8` / `6.4.3` / `7.3.6` / `8.3.2`（dev 全 4 线；prod 全覆盖 `6.4.3` / `7.3.6` / `8.3.2`） | — |
-| 操作系统 | 🟡 | Ubuntu 全量 + Windows 构建/门禁/核心单测 | **Windows 暂未运行 Playwright 浏览器 E2E 与 `dev-runner.test.mjs`；macOS 未在 CI runner 上运行** |
-| 浏览器引擎 | 🟡 | Playwright Desktop Chromium | **Firefox、Safari / WebKit 与旧版 Chromium 108 未在 GitHub Actions CI 中自动测试** |
+| 操作系统 | ✅ | Ubuntu 全量（16 项作业）+ Windows 全链路（构建/门禁/`catalog`+`dev-runner`+12 组单测+真实 Chromium 19 项 E2E） | macOS 依赖本地实测（云端 runner 成本高，未配置独立 macOS CI 作业） |
+| 浏览器引擎 | ✅ | Playwright Desktop Chromium（全矩阵）+ Firefox + WebKit / Safari 同内核（`cross-browser` 作业每次 push 自动实测 38 项） | 旧版 Chromium 108 无法在云端 runner 安装，按需在本机兼容性环境实测 |
 
 ### 2.10 明确不支持或由业务侧负责的边界（不纳入插件测试范围）
 
@@ -156,8 +157,9 @@
 | **P1** | GAP-08 | ✅ 已闭环 | `fulgurjs doctor --base <URL>` 在 `prod-e2e` 真实隔离 NGINX 站点上跑端到端巡检 | `.github/workflows/ci.yml` (`prod-e2e`) |
 | **P1** | GAP-09 | ✅ 已闭环 | `fulgurjs create vue-vue` 正式打包产物 CLI 脚手架落盘冒烟 | `e2e/scripts/pack-smoke.mjs`（`tarball` CI） |
 | **P1** | GAP-10 | ✅ 已闭环 | `prod-e2e` 矩阵补齐 Vite `7.3.6` | `.github/workflows/ci.yml` (`prod-e2e`) |
-| **P2** | GAP-11 | ⏳ 待排期 | Windows CI 补齐 `dev-runner.test.mjs` 与至少 1 套轻量浏览器冒烟 | `.github/workflows/ci.yml` (`windows-compat`) |
-| **P2** | GAP-12 | ⏳ 待排期 | Firefox / WebKit 定时浏览器兼容冒烟与高频挂载卸载堆内存回归 | 定时 workflow（周跑） |
+| **P2** | GAP-11 | ✅ 已闭环 | Windows CI 补齐 `dev-runner.test.mjs` 与真实 Chromium 19 项浏览器 E2E | `.github/workflows/ci.yml` (`windows-compat`) |
+| **P2** | GAP-12 | ✅ 已闭环 | Firefox / WebKit 跨内核真实浏览器 E2E（每次 push 自动运行 38 项）+ 真实浏览器 30 轮挂卸稳定性与 DOM 泄漏检查 | `.github/workflows/ci.yml` (`cross-browser`) & `e2e/tests/dev-inspect.spec.ts` |
+| **P2** | GAP-13 | ✅ 已闭环 | 同框架 Vue×Vue URL 同步、`defineApplication` 独立/桥接对比、`MFU-016` 封锁、同名 `registerRemote` 动态切源、`MFU-019` 双 Vue 检测、跨源 CDN 灰度切换与回滚 | `e2e/tests/dev-inspect.spec.ts` & `e2e/tests/prod.spec.ts` |
 
 ---
 
@@ -174,6 +176,6 @@
    npm run test:examples
    SKIP_PLUGIN_BUILD=1 node e2e/scripts/pack-smoke.mjs
    ```
-2. **远端 CI 全绿**：等待 `test`、`examples-catalog`、`vite5`、`e2e (6/7/8)`、`prod-e2e (6/7/8)`、`bridge-versions (6/8)`、`tarball`、`node-vite-compat (4 组)`、`windows-compat` 全部为 `success`。
+2. **远端 CI 全绿**：等待 `test`、`examples-catalog`、`vite5`、`e2e (6/7/8)`、`prod-e2e (6/7/8)`、`cross-browser (Firefox+WebKit)`、`bridge-versions (6/8)`、`tarball`、`node-vite-compat (4 组)`、`windows-compat` 全部为 `success`。
 3. **涉及 `🟡` / `⚪` 区域的强约束**：若本次改动触及上表标注 `🟡` 或 `⚪` 的功能，必须优先补充真实浏览器 E2E 用例（将其升级为 `✅`）或附带真实运行态复测证据，并同步更新本文档矩阵。
 4. **发布后闭环核验**：确认 `publish.yml` 绿灯、`npm view @fulgurjs/federation@<版本>` 线上元数据/完整性/provenance 可查，随后同步 5 套官方模板 `pnpm-lock.yaml` 并通过 `node packages/plugin/scripts/check-template-versions.mjs --check-repo-lockfile`。

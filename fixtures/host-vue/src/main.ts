@@ -13,6 +13,7 @@ import SharedStatePage from './pages/SharedState.vue'
 import StaticDepPage from './pages/StaticDep.vue'
 import FormGlobalPage from './pages/FormGlobal.vue'
 import RenderErrorPage from './pages/RenderError.vue'
+import DualVueErrorPage from './pages/DualVueError.vue'
 
 const routes = [
   { path: '/', component: HomePage },
@@ -26,6 +27,7 @@ const routes = [
   { path: '/static-dep', component: StaticDepPage },
   { path: '/form-global', component: FormGlobalPage },
   { path: '/render-error', component: RenderErrorPage },
+  { path: '/dual-vue-error', component: DualVueErrorPage },
 ]
 
 const router = createRouter({ history: createWebHashHistory(), routes })

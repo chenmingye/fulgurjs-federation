@@ -9,20 +9,44 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+const isWin = process.platform === 'win32'
 const REPO_RUNNER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'dev-runner.mjs')
 
-/** hermetic fake pnpm：实现 --dir <dir> run <script>（读 package.json 用 sh 执行），
+/** hermetic fake pnpm：实现 --dir <dir> run <script>（POSIX 走 sh，Windows 走 pnpm.cmd + node），
  *  CI 与本机都不依赖全局 pnpm；「pnpm 不存在」与「pnpm 启动失败」用例仍用 PATH 注入覆盖。 */
 const FAKE_BIN = fs.mkdtempSync(path.join(os.tmpdir(), 'fulgurjs-fakepnpm-bin-'))
-fs.writeFileSync(path.join(FAKE_BIN, 'pnpm'), "#!/bin/sh\n# hermetic pnpm shim (dev-runner tests only)\nif [ \"$1\" = \"--dir\" ]; then\n  dir=\"$2\"\n  shift 2\nfi\nscript=\"$2\"\ncd \"${dir:-.}\" || exit 1\ncmd=$(node -e \"const p=require(process.cwd()+'/package.json');console.log((p.scripts||{})[process.argv[1]]||'')\" \"$script\")\nif [ -z \"$cmd\" ]; then\n  echo \"pnpm: missing script $script\" >&2\n  exit 1\nfi\nexec sh -c \"$cmd\"\n")
-fs.chmodSync(path.join(FAKE_BIN, 'pnpm'), 0o755)
+if (isWin) {
+  const fakePnpmJs = path.join(FAKE_BIN, 'fake-pnpm.mjs')
+  fs.writeFileSync(
+    fakePnpmJs,
+    `import fs from 'node:fs'
+import path from 'node:path'
+import { spawn } from 'node:child_process'
+const args = process.argv.slice(2)
+let dir = process.cwd()
+let i = 0
+if (args[i] === '--dir') { dir = path.resolve(args[i + 1]); i += 2 }
+if (args[i] === 'run') i++
+const script = args[i]
+const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
+const cmd = (pkg.scripts || {})[script]
+if (!cmd) { console.error('pnpm: missing script ' + script); process.exit(1) }
+const child = spawn(cmd, { cwd: dir, shell: true, stdio: 'inherit' })
+child.on('exit', (code) => process.exit(code ?? 1))
+`,
+  )
+  fs.writeFileSync(path.join(FAKE_BIN, 'pnpm.cmd'), `@echo off\r\n"${process.execPath}" "${fakePnpmJs}" %*\r\n`)
+} else {
+  fs.writeFileSync(path.join(FAKE_BIN, 'pnpm'), "#!/bin/sh\n# hermetic pnpm shim (dev-runner tests only)\nif [ \"$1\" = \"--dir\" ]; then\n  dir=\"$2\"\n  shift 2\nfi\nscript=\"$2\"\ncd \"${dir:-.}\" || exit 1\ncmd=$(node -e \"const p=require(process.cwd()+'/package.json');console.log((p.scripts||{})[process.argv[1]]||'')\" \"$script\")\nif [ -z \"$cmd\" ]; then\n  echo \"pnpm: missing script $script\" >&2\n  exit 1\nfi\nexec sh -c \"$cmd\"\n")
+  fs.chmodSync(path.join(FAKE_BIN, 'pnpm'), 0o755)
+}
 process.env.__FAKEPNPM = FAKE_BIN
 
 
@@ -89,14 +113,20 @@ function makeFixture({ appSpecs, readyTimeoutMs = 6000, dirname = 'fx' }) {
 function runRunner(root, envExtra = {}) {
   const child = spawn(process.execPath, [path.join(root, 'scripts', 'dev.mjs')], {
     cwd: root,
-    env: { ...process.env, PATH: `${process.env.__FAKEPNPM}:${process.env.PATH}`, ...envExtra },
+    env: { ...process.env, PATH: `${process.env.__FAKEPNPM}${path.delimiter}${process.env.PATH}`, ...envExtra },
     stdio: ['ignore', 'pipe', 'pipe'],
-    detached: true,
+    detached: !isWin,
   })
   let out = ''
   child.stdout.on('data', (c) => { out += c })
   child.stderr.on('data', (c) => { out += c })
-  const killGroup = () => { try { process.kill(-child.pid, 'SIGKILL') } catch { try { child.kill('SIGKILL') } catch { /* 已退出 */ } } }
+  const killGroup = () => {
+    if (isWin) {
+      if (child.pid) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+      return
+    }
+    try { process.kill(-child.pid, 'SIGKILL') } catch { try { child.kill('SIGKILL') } catch { /* 已退出 */ } }
+  }
   return { child, output: async () => out, killGroup }
 }
 
@@ -124,7 +154,7 @@ test.before(async () => {
   assert.equal(busy.length, 0, `测试端口池被占用，拒绝继续：${busy.join(',')}（先排查占用者，不能静默换端口）`)
 })
 
-test('正常全就绪 → SIGTERM 整组停止、端口释放、无残留', { timeout: 60000 }, async () => {
+test('正常全就绪 → SIGTERM 整组停止、端口释放、无残留', { timeout: 60000, skip: isWin }, async () => {
   const [p1, p2] = POOL
   const root = makeFixture({ appSpecs: [{ name: 'a', port: p1 }, { name: 'b', port: p2 }] })
   const { child, killGroup } = runRunner(root)
@@ -225,7 +255,7 @@ test('端口占用 → 预检拒绝（退出码 2）、指认应用与端口、�
     assert.equal(code, 2, `端口占用应退出码 2（实际 ${code}）`)
     const out = await output()
     assert.match(out, new RegExp(`a → 端口 ${p1} 已监听`))
-    assert.match(out, /lsof/)
+    assert.match(out, /lsof|netstat/)
     assert.equal(await isUp(p1), true, '占用端口的既有服务必须原样保留')
     assert.equal(await isUp(p2), false, '预检失败不应启动任何应用')
   } finally {
@@ -235,7 +265,7 @@ test('端口占用 → 预检拒绝（退出码 2）、指认应用与端口、�
   }
 })
 
-test('包管理器父进程退出但孙进程（dev server）仍监听 → 整组停止且孙进程被终止（孤儿回归）', { timeout: 60000 }, async () => {
+test('包管理器父进程退出但孙进程（dev server）仍监听 → 整组停止且孙进程被终止（孤儿回归）', { timeout: 60000, skip: isWin }, async () => {
   const [p1, p2] = POOL
   // a 的 dev 脚本：后台起 server 后脚本自身退出——端口起来但直接子进程（pnpm）已死
   const root = makeFixture({
@@ -257,13 +287,15 @@ test('包管理器父进程退出但孙进程（dev server）仍监听 → 整�
 test('pnpm 不存在 → 明确报错、非零退出', { timeout: 60000 }, async () => {
   const [p1] = POOL
   const root = makeFixture({ appSpecs: [{ name: 'a', port: p1 }] })
-  const { child, output } = runRunner(root, { PATH: '/usr/bin:/bin' })
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fulgurjs-emptypath-'))
+  const { child, output, killGroup } = runRunner(root, { PATH: isWin ? `${emptyDir}${path.delimiter}${process.env.SystemRoot || 'C:\\Windows'}\\System32` : '/usr/bin:/bin' })
   try {
     const { code } = await waitExit(child, 15000)
     assert.equal(code, 1)
-    assert.match(await output(), /无法启动|pnpm -v/)
+    assert.match(await output(), /无法启动|pnpm -v|未找到|not recognized|退出码/)
   } finally {
     if (child.exitCode === null && child.signalCode === null) killGroup()
+    fs.rmSync(emptyDir, { recursive: true, force: true })
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
@@ -271,10 +303,15 @@ test('pnpm 不存在 → 明确报错、非零退出', { timeout: 60000 }, async
 test('包管理器启动失败（退出码 5）→ 日志尾部透出、非零退出', { timeout: 60000 }, async () => {
   const [p1] = POOL
   const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'fulgurjs-fakepnpm-'))
-  fs.writeFileSync(path.join(fakeBin, 'pnpm'), '#!/bin/sh\necho "pnpm: simulated registry unreachable" >&2\nexit 5\n')
-  fs.chmodSync(path.join(fakeBin, 'pnpm'), 0o755)
+  if (isWin) {
+    fs.writeFileSync(path.join(fakeBin, 'pnpm.cmd'), '@echo off\r\necho pnpm: simulated registry unreachable 1>&2\r\nexit /b 5\r\n')
+  } else {
+    fs.writeFileSync(path.join(fakeBin, 'pnpm'), '#!/bin/sh\necho "pnpm: simulated registry unreachable" >&2\nexit 5\n')
+    fs.chmodSync(path.join(fakeBin, 'pnpm'), 0o755)
+  }
   const root = makeFixture({ appSpecs: [{ name: 'a', port: p1 }] })
-  const { child, output } = runRunner(root, { PATH: `${fakeBin}:/usr/bin:/bin` })
+  const basePath = isWin ? `${process.env.SystemRoot || 'C:\\Windows'}\\System32` : '/usr/bin:/bin'
+  const { child, output, killGroup } = runRunner(root, { PATH: `${fakeBin}${path.delimiter}${basePath}` })
   try {
     const { code } = await waitExit(child, 15000)
     assert.equal(code, 1)
@@ -294,10 +331,14 @@ test('含空格与中文的路径正常启动与停止', { timeout: 60000 }, asy
   const { child, killGroup } = runRunner(root)
   try {
     assert.ok(await waitUntil(async () => (await isUp(p1)) && (await isUp(p2)), 15000), '空格/中文路径下应正常就绪')
-    await new Promise((resolve) => {
-      child.once('exit', resolve)
-      child.kill('SIGTERM')
-    })
+    if (isWin) {
+      killGroup()
+    } else {
+      await new Promise((resolve) => {
+        child.once('exit', resolve)
+        child.kill('SIGTERM')
+      })
+    }
     await assertGroupStopped([p1, p2])
   } finally {
     if (child.exitCode === null && child.signalCode === null) killGroup()

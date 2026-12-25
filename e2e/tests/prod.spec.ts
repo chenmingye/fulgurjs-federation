@@ -303,3 +303,45 @@ test.describe('prod(NGINX): 远程 CSS 预加载失败清理与重试恢复（GA
     )
   })
 })
+
+/**
+ * 跨域名 CDN + 多版本灰度切换与回滚（真实隔离 NGINX 双端口跨 Origin）：
+ * 宿主运行在主站 PORT，远程发布在独立 CDN_PORT 的 /cdn-v1/ 与 /cdn-v2/（带 CORS 与 no-cache）。
+ * 验证：跨源加载 v1 → 灰度切换到 v2（无旧缓存污染）→ 紧急回滚 v1 恢复。
+ */
+test.describe('prod(NGINX): 跨域名 CDN 加载与多版本灰度切换/回滚', () => {
+  test('跨端口 Origin 加载 v1 → 灰度切 v2 → 回滚 v1，CORS 与缓存隔离全部生效', async ({ page }) => {
+    const cdnPort = Number(
+      fs.readFileSync(path.resolve(import.meta.dirname, '../.prod-cdn-port'), 'utf8').trim(),
+    )
+    const cdnOrigin = `http://localhost:${cdnPort}`
+
+    await page.goto(`${HOST}/#/`)
+    await expect(page.getByTestId('load-btn')).toBeVisible()
+
+    const result = await page.evaluate(async (origin) => {
+      const rt = (window as any).__FULGURJS_RUNTIME__
+      // 1) 跨源加载 CDN v1（remote-a v1）
+      rt.registerRemote({ name: 'remote-a', entry: `${origin}/cdn-v1/fulgurjs-remoteEntry.js` })
+      const v1 = await rt.loadRemote('remote-a/utils')
+      const v1Greet = v1.default('cdn-v1')
+
+      // 2) 灰度切换到 CDN v2（同一 remote-a 的 v2 构建目录）
+      rt.registerRemote({ name: 'remote-a', entry: `${origin}/cdn-v2/fulgurjs-remoteEntry.js` })
+      const v2 = await rt.loadRemote('remote-a/utils')
+      const v2Greet = v2.default('cdn-v2')
+
+      // 3) 紧急回滚回 CDN v1
+      rt.registerRemote({ name: 'remote-a', entry: `${origin}/cdn-v1/fulgurjs-remoteEntry.js` })
+      const rollback = await rt.loadRemote('remote-a/utils')
+      const rollbackGreet = rollback.default('rollback-v1')
+
+      return { hostOrigin: location.origin, cdnOrigin: origin, v1Greet, v2Greet, rollbackGreet }
+    }, cdnOrigin)
+
+    expect(result.hostOrigin).not.toBe(result.cdnOrigin)
+    expect(result.v1Greet).toBe('Hello from remote-a, cdn-v1!')
+    expect(result.v2Greet).toBe('Hello from remote-a-v2, cdn-v2!')
+    expect(result.rollbackGreet).toBe('Hello from remote-a, rollback-v1!')
+  })
+})

@@ -189,11 +189,22 @@ export default defineConfig({
       testMatch: /(^|\/)bridge-router-react\.spec\.ts$/,
       use: { baseURL: 'http://localhost:5106' },
     },
-    // 6.17.4+ 防白屏哨兵 / 诊断面板 / 折叠报错卡片 / 自动会话 / 激活态守卫 E2E
+    // 6.17.4+ 防白屏哨兵 / 诊断面板 / 折叠报错卡片 / 自动会话 / 激活态守卫 / 全能力扩展 E2E
     {
       name: 'dev-inspect',
       testMatch: /(^|\/)dev-inspect\.spec\.ts$/,
       use: { baseURL: 'http://localhost:5105' },
+    },
+    // 多浏览器引擎回归：Firefox 与 WebKit（Safari 同内核），清空 Chromium 专属 --no-proxy-server 参数
+    {
+      name: 'firefox-smoke',
+      testMatch: /(^|\/)dev-inspect\.spec\.ts$/,
+      use: { ...devices['Desktop Firefox'], baseURL: 'http://localhost:5105', launchOptions: {} },
+    },
+    {
+      name: 'webkit-smoke',
+      testMatch: /(^|\/)dev-inspect\.spec\.ts$/,
+      use: { ...devices['Desktop Safari'], baseURL: 'http://localhost:5105', launchOptions: {} },
     },
   ],
   outputDir: './artifacts',

@@ -28,9 +28,11 @@ export default defineConfig({
         './BrokenRender': './src/exposes/BrokenRender.vue',
         // 5.3.0 桥接：Vue 子应用契约 + 故障注入 expose（BN01/BN02）
         './bridge': './src/bridge.ts',
- './bridge-routed': './src/bridge-routed.ts',
+        './bridge-routed': './src/bridge-routed.ts',
         './bridge-broken': './src/bridge-broken.ts',
         './bridge-mount-fail': './src/bridge-mount-fail.ts',
+        './bridge-unmount-fail': './src/bridge-unmount-fail.ts',
+        './app-unified': './src/exposes/app-unified.ts',
       },
       setup: './src/setup.ts',
       shared: {

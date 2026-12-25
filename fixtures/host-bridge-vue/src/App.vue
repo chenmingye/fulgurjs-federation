@@ -24,8 +24,18 @@ if (params.get('onsession-delay') === '1') {
   ;(globalThis as any).__FG_ONSESSION_DELAY_MS__ = 400
 }
 
-// spec 允许切换正常/故障注入 expose（e2e 经 URL 驱动）
-const RemoteReactApp = createVueBridgeApp(`remote-react/${specName === 'broken' ? 'bridge-broken' : specName === 'mount-fail' ? 'bridge-mount-fail' : 'bridge'}`, {
+// spec 允许切换正常/故障注入/同框架统一启动 expose（e2e 经 URL 驱动）
+const targetSpec =
+  specName === 'broken'
+    ? 'remote-react/bridge-broken'
+    : specName === 'mount-fail'
+      ? 'remote-react/bridge-mount-fail'
+      : specName === 'unmount-fail'
+        ? 'remote-a/bridge-unmount-fail'
+        : specName === 'vue-unified'
+          ? 'remote-a/app-unified'
+          : 'remote-react/bridge'
+const RemoteReactApp = createVueBridgeApp(targetSpec, {
   retries: 0,
   getContext: () => getLatestHostContext(),
 })
@@ -213,7 +223,7 @@ onMounted(() => {
         :key="bridgeKey"
         :session-key="sessionKey"
         :active="bridgeActive"
-        :app-props="{ label, onReady: handleReady, nested: { origin: 'host-bridge-vue' } }"
+        :app-props="specName === 'vue-unified' ? { origin: 'host-bridge-vue' } : { label, onReady: handleReady, nested: { origin: 'host-bridge-vue' } }"
       />
       <div v-if="hiddenTabMode" style="display: none" data-testid="hidden-tab-wrapper">
         <RemoteReactApp :session-key="sessionKey" :app-props="{ label: 'hidden-tab' }" />

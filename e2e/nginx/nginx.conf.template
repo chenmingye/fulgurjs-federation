@@ -153,4 +153,40 @@ http {
       try_files $uri $uri/ /index.html;
     }
   }
+
+  # 模拟独立 CDN 域（不同端口 = 真实跨源 Origin，验证跨域名加载、CORS 与 v1/v2 灰度切换/回滚）
+  server {
+    listen __CDN_PORT__;
+    server_name localhost;
+
+    location /cdn-v1/ {
+      alias "__PROD_DIST__/cdn-v1/";
+      location = /cdn-v1/fulgurjs-remoteEntry.js {
+        alias "__PROD_DIST__/cdn-v1/fulgurjs-remoteEntry.js";
+        add_header Cache-Control "no-cache";
+        add_header Access-Control-Allow-Origin "*";
+      }
+      location = /cdn-v1/fulgurjs-manifest.json {
+        alias "__PROD_DIST__/cdn-v1/fulgurjs-manifest.json";
+        add_header Cache-Control "no-cache";
+        add_header Access-Control-Allow-Origin "*";
+      }
+      add_header Access-Control-Allow-Origin "*";
+    }
+
+    location /cdn-v2/ {
+      alias "__PROD_DIST__/cdn-v2/";
+      location = /cdn-v2/fulgurjs-remoteEntry.js {
+        alias "__PROD_DIST__/cdn-v2/fulgurjs-remoteEntry.js";
+        add_header Cache-Control "no-cache";
+        add_header Access-Control-Allow-Origin "*";
+      }
+      location = /cdn-v2/fulgurjs-manifest.json {
+        alias "__PROD_DIST__/cdn-v2/fulgurjs-manifest.json";
+        add_header Cache-Control "no-cache";
+        add_header Access-Control-Allow-Origin "*";
+      }
+      add_header Access-Control-Allow-Origin "*";
+    }
+  }
 }
