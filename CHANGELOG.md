@@ -1,5 +1,10 @@
 # 当前发布说明
 
+## 6.17.6
+
+- **修复跨应用/跨构建产物 `FgError` 在宿主桥接边界被误包为 `MFU-016` 的问题**：`bridgeHostError` 除 `instanceof FgError` 外补充结构化 `FgError`（`name === 'FgError'` 且含字符串 `code`）识别，确保远程子应用侧抛出的 `MFU-034`（宿主未传 `routing`）等路由与联邦诊断码原样展示对应错误码与白话摘要，不再被二次包装成 `MFU-016`。
+- **五套官方模板版本同步**：同步全部 5 套正式模板共 12 个子应用依赖至 `6.17.6`。
+
 ## 6.17.5
 
 - **修复开发态 `/@fulgurjs-inspect` 在含 `vite-plugin-html` 的工程中被 SPA 回退劫持的问题**：将 `/@fulgurjs-inspect` 中间件前置注册到 Vite Connect 栈首位（并优先读取 `req.originalUrl`），避免浏览器携带 `Accept: text/html` 导航时被靠前的 `historyApiFallback` 改写回宿主 `index.html`；同时在诊断页 HTML 内联空 `favicon` 消除控制台 `/favicon.ico` 404 噪音。

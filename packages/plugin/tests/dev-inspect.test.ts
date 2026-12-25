@@ -176,4 +176,27 @@ describe('Vue 子应用路由未匹配（404）白屏提示与可折叠报错卡
     expect(card2?.textContent).toContain('无法连接到子应用或入口文件加载失败')
     expect(card2?.querySelector('details > summary')?.textContent).toContain('展开技术详情与排障步骤')
   })
+
+  it('跨模块/跨应用抛出的结构化 FgError（如 MFU-034）在宿主桥接边界不被二次误包为 MFU-016', async () => {
+    const crossRealmFgError = Object.assign(
+      new Error('宿主未提供路由通道'),
+      { name: 'FgError', code: 'MFU-034' },
+    )
+    const Bridge = createVueBridgeAppWithLoader(async () => ({
+      default: {
+        routing: { protocol: 1 },
+        mount: () => { throw crossRealmFgError },
+        unmount: () => {},
+      },
+    }))('sub/NeedRouting')
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    createApp({ render: () => h(Bridge) }).mount(el)
+    await new Promise((r) => setTimeout(r, 20))
+    await nextTick()
+    const card = el.querySelector('[data-fulgurjs-error="MFU-034"]')
+    expect(card).toBeTruthy()
+    expect(card?.textContent).toContain('桥接应用加载失败（错误码 MFU-034）')
+    expect(card?.textContent).toContain('子应用要求路由同步，但宿主桥接组件未传入 routing 属性')
+  })
 })

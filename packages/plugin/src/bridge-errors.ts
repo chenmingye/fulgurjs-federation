@@ -92,6 +92,15 @@ export function bridgeLifecycleError(
  */
 export function bridgeHostError(phase: BridgePhase, spec: string, cause: unknown): FgError {
   if (cause instanceof FgError) return cause
+  // 跨应用/跨构建产物（例如远程子应用侧 installVueBridgeRouter 抛出的 MFU-034）是不同的 FgError 类实例，
+  // 不能只靠 instanceof 判定；按 FgError 名称与错误码保留原诊断，避免被二次误包为 MFU-016。
+  if (
+    cause instanceof Error &&
+    cause.name === 'FgError' &&
+    typeof (cause as { code?: unknown }).code === 'string'
+  ) {
+    return cause as FgError
+  }
   return bridgeLifecycleError(phase, spec, cause)
 }
 
